@@ -2,9 +2,9 @@ workflows:
   studyquiz-android-signed-apk:
     name: StudyQuiz AI — Signed Android APK
     max_build_duration: 45
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     environment:
-      node: 22.14.0
+      node: 22
       java: 21
       vars:
         # Optional: override with your hosted StudyQuiz AI backend URL in Codemagic UI
@@ -70,8 +70,19 @@ workflows:
           set -euo pipefail
 
           WORK_DIR="${CM_BUILD_DIR:-$(pwd)}"
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/share/android-sdk}}"
-          BUILD_TOOLS_DIR="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
+          if [ ! -d "$SDK_ROOT/build-tools" ] && [ -d "/usr/local/share/android-sdk/build-tools" ]; then
+            SDK_ROOT="/usr/local/share/android-sdk"
+          fi
+          BUILD_TOOLS_DIR="$(node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const root = path.join(process.argv[1], "build-tools");
+            const dirs = fs.readdirSync(root).filter((d) => fs.statSync(path.join(root, d)).isDirectory());
+            dirs.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+            if (!dirs.length) process.exit(1);
+            console.log(path.join(root, dirs[dirs.length - 1]));
+          ' "$SDK_ROOT")"
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
 
@@ -109,7 +120,7 @@ workflows:
             elif [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
               echo "Decoding keystore from ANDROID_KEYSTORE_BASE64 secret."
               KEYSTORE_FILE="$WORK_DIR/release-keystore.jks"
-              echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+              node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.ANDROID_KEYSTORE_BASE64, "base64"))' "$KEYSTORE_FILE"
               KS_PASS="${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD is required}"
               KEY_ALIAS="${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS is required}"
               KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
