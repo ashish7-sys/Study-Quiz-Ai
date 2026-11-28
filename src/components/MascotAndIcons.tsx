@@ -2,46 +2,12 @@ import React from 'react';
 
 export function StudyQuizLogoMark({ className = 'h-8 w-8' }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 48 48"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={className}
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="sq-cap-top" x1="6" y1="10" x2="42" y2="28" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#A855F7" />
-          <stop offset="55%" stopColor="#7C3AED" />
-          <stop offset="100%" stopColor="#38BDF8" />
-        </linearGradient>
-        <linearGradient id="sq-cap-base" x1="12" y1="24" x2="36" y2="38" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#6D28D9" />
-          <stop offset="100%" stopColor="#4338CA" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M24 9L4 19L24 29L44 19L24 9Z"
-        fill="url(#sq-cap-top)"
-        stroke="#DDD6FE"
-        strokeWidth="1.2"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M12 23.5V33C12 36.2 17.4 39 24 39C30.6 39 36 36.2 36 33V23.5L24 29.5L12 23.5Z"
-        fill="url(#sq-cap-base)"
-        stroke="#C4B5FD"
-        strokeWidth="1"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M41 20.5V31.5"
-        stroke="#C084FC"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <circle cx="41" cy="33.5" r="2.5" fill="#38BDF8" />
-    </svg>
+    <img
+      src="/logo.png"
+      alt="StudyQuiz AI"
+      draggable={false}
+      className={`rounded-xl object-cover select-none ${className}`}
+    />
   );
 }
 

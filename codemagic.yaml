@@ -7,8 +7,8 @@ workflows:
       node: 22
       java: 21
       vars:
-        # Optional: override with your hosted StudyQuiz AI backend URL in Codemagic UI
-        VITE_API_BASE_URL: "https://ais-pre-t2ddydp2sfh2gcp5a6gs64-129876694118.asia-southeast1.run.app"
+        # Leave empty for offline-first + Firebase Cloud mode, or set to your publicly hosted StudyQuiz AI server URL for in-APK Gemini AI calls
+        VITE_API_BASE_URL: ""
         PACKAGE_NAME: "com.studyquiz.ai"
     cache:
       cache_paths:
@@ -39,24 +39,7 @@ workflows:
             npx cap add android
           fi
           npx cap sync android
-
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          node -e '
-            const fs = require("fs");
-            const file = process.argv[1];
-            let xml = fs.readFileSync(file, "utf8");
-            const perms = [
-              "android.permission.INTERNET",
-              "android.permission.CAMERA",
-              "android.permission.POST_NOTIFICATIONS"
-            ];
-            for (const p of perms) {
-              if (!xml.includes(p)) {
-                xml = xml.replace("<application", `    <uses-permission android:name="${p}" />\n\n    <application`);
-              }
-            }
-            fs.writeFileSync(file, xml, "utf8");
-          ' "$MANIFEST"
+          node scripts/setup-android-native.mjs
 
       - name: Build Android Release APK via Gradle
         script: |

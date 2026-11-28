@@ -690,11 +690,12 @@ export function StudyCaptureWorkspace({
                   onChange={(e) => onChangeScreenInterval(Number(e.target.value))}
                   className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 dark:border-purple-500/25 dark:bg-[#0d0a26] dark:text-indigo-100"
                 >
+                  <option value={5}>Every 5s (Fastest)</option>
+                  <option value={6}>Every 6s (Recommended)</option>
                   <option value={10}>Every 10s</option>
                   <option value={15}>Every 15s</option>
                   <option value={20}>Every 20s</option>
                   <option value={30}>Every 30s</option>
-                  <option value={60}>Every 60s</option>
                 </select>
                 <button
                   type="button"
@@ -702,26 +703,18 @@ export function StudyCaptureWorkspace({
                   className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:from-purple-500 hover:to-indigo-500 whitespace-nowrap"
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Start Screen Study</span>
+                  <span>Start Auto Screen Study</span>
                 </button>
               </>
             ) : (
               <>
                 <button
                   type="button"
-                  onClick={() => void onSnapScreenFrameNow()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap dark:border-purple-500/35 dark:bg-[#16123d] dark:text-white"
-                >
-                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Snap Now</span>
-                </button>
-                <button
-                  type="button"
                   onClick={onStopScreenCapture}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
                 >
                   <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Stop Capture</span>
+                  <span>Stop Auto-Scan</span>
                 </button>
               </>
             )}

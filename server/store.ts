@@ -56,7 +56,7 @@ export function getDefaultSettings(): AppSettings {
     theme: 'dark',
     aiModel: 'auto-multi-model-router',
     questionsPerCapture: 4,
-    captureIntervalSec: 20,
+    captureIntervalSec: 6,
     cameraAutoScanIntervalSec: 8,
     autoDetectChangesOnly: true,
     orbIdleTimeoutSec: 5,
@@ -257,7 +257,7 @@ export function updateAppSettings(patch: Partial<AppSettings>): AppSettings {
         : current.questionsPerCapture,
     captureIntervalSec:
       typeof patch.captureIntervalSec === 'number' && Number.isFinite(patch.captureIntervalSec)
-        ? Math.min(120, Math.max(8, Math.round(patch.captureIntervalSec)))
+        ? Math.min(120, Math.max(5, Math.round(patch.captureIntervalSec)))
         : current.captureIntervalSec,
     cameraAutoScanIntervalSec:
       typeof patch.cameraAutoScanIntervalSec === 'number' &&

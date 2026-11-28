@@ -14,7 +14,19 @@ import type {
   WorkspaceTab,
 } from './types';
 import { api } from './services/api';
-import { auth, signOutFirebase } from './firebase';
+import { localOfflineStore } from './services/localOfflineStore';
+import {
+  isNativeAndroidOverlayAvailable,
+  nativeFloatingOverlay,
+  type NativeCapturedFrame,
+} from './services/nativeFloatingOverlay';
+import {
+  auth,
+  isNativeCapacitorApp,
+  reloadCurrentUser,
+  resendVerificationEmail,
+  signOutFirebase,
+} from './firebase';
 import {
   computeQuizFingerprintId,
   deleteMyQuizFromCloud,
@@ -59,7 +71,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   aiModel: 'gemini-3.5-flash-lite',
   questionsPerCapture: 4,
-  captureIntervalSec: 20,
+  captureIntervalSec: 6,
   cameraAutoScanIntervalSec: 8,
   autoDetectChangesOnly: true,
   orbIdleTimeoutSec: 5,
@@ -80,9 +92,8 @@ export default function App() {
   // Firebase Auth & Real-Time Firestore Cloud Sync state
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  // Session-only skip flags (intentionally NOT persisted to localStorage so login appears again next open)
+  // Session-only skip flag (intentionally NOT persisted to localStorage so login appears again next open)
   const [skippedAuthThisSession, setSkippedAuthThisSession] = useState(false);
-  const [bypassUnverifiedThisSession, setBypassUnverifiedThisSession] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudMyQuizzes, setCloudMyQuizzes] = useState<QuizFile[]>([]);
@@ -138,11 +149,15 @@ export default function App() {
     return window.localStorage.getItem(TOOLTIP_DISMISSED_KEY) !== '1';
   });
   const [isCapturingScreen, setIsCapturingScreen] = useState(false);
+  const [isScreenScanPaused, setIsScreenScanPaused] = useState(false);
   const [captureTargetQuizId, setCaptureTargetQuizId] = useState<string | null>(null);
   const [lastCapturedPreview, setLastCapturedPreview] = useState<string | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [finderExtractedCount, setFinderExtractedCount] = useState(0);
   const [finderSkippedUnchanged, setFinderSkippedUnchanged] = useState(0);
+  const [nativeOverlayGranted, setNativeOverlayGranted] = useState(false);
+  const [nativeCapturedSlidesCount, setNativeCapturedSlidesCount] = useState(0);
+  const [pendingNativeFrames, setPendingNativeFrames] = useState<NativeCapturedFrame[]>([]);
 
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -150,6 +165,11 @@ export default function App() {
   const frameCounterRef = useRef<number>(0);
   const lastScreenFingerprintRef = useRef<number[] | null>(null);
   const lastAutoScreenCaptureAtRef = useRef<number>(0);
+  const isScreenScanPausedRef = useRef<boolean>(false);
+  const isAutoExtractingRef = useRef<boolean>(false);
+  const captureTargetQuizIdRef = useRef<string | null>(null);
+  const finderExtractedCountRef = useRef<number>(0);
+  const processingNativeFrameIdsRef = useRef<Set<string>>(new Set());
   const isDark = settings.theme === 'dark';
 
   useEffect(() => {
@@ -226,10 +246,19 @@ export default function App() {
           prev && data.quizzes.some((q) => q.id === prev) ? prev : firstOwn.id
         );
       }
-    } catch (err) {
-      setLoadError(
-        err instanceof Error ? err.message : 'Unable to load quiz library from backend.'
-      );
+    } catch {
+      // Never lock out the app offline or in Android APK — load seamlessly from on-device offline storage
+      const offlineData = localOfflineStore.listQuizzes();
+      setQuizzes(offlineData.quizzes);
+      setStats(offlineData.stats);
+      setSettings(offlineData.settings);
+      setLoadError(null);
+      if (offlineData.quizzes.length > 0) {
+        const firstOwn = offlineData.quizzes.find((q) => !q.isCommunity) ?? offlineData.quizzes[0];
+        setActiveQuizId((prev) =>
+          prev && offlineData.quizzes.some((q) => q.id === prev) ? prev : firstOwn.id
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -511,7 +540,6 @@ export default function App() {
       setFirebaseUser(user);
       setSkippedAuthThisSession(false);
       if (user.emailVerified) {
-        setBypassUnverifiedThisSession(false);
         pushNotification(
           'Cloud Sync Connected',
           `Signed in as ${user.displayName || user.email}. My Quizzes & Others' Quizzes are saved in the cloud.`
@@ -533,7 +561,6 @@ export default function App() {
     try {
       await signOutFirebase();
       setSkippedAuthThisSession(false);
-      setBypassUnverifiedThisSession(false);
       pushNotification('Signed Out', 'You have signed out safely.');
     } catch (err) {
       setCloudError(err instanceof Error ? err.message : 'Could not sign out.');
@@ -541,6 +568,22 @@ export default function App() {
       setCloudSyncing(false);
     }
   }, [pushNotification]);
+
+  const handleCheckEmailVerified = useCallback(async (): Promise<boolean> => {
+    const refreshed = await reloadCurrentUser();
+    if (refreshed) {
+      setFirebaseUser({ ...refreshed } as FirebaseUser);
+      if (refreshed.emailVerified) {
+        pushNotification('Email Verified', 'Firebase Cloud Sync is now active!');
+        return true;
+      }
+    }
+    return false;
+  }, [pushNotification]);
+
+  const handleResendVerificationEmail = useCallback(async () => {
+    await resendVerificationEmail();
+  }, []);
 
   const activeQuiz = useMemo(
     () => mergedQuizzes.find((q) => q.id === activeQuizId) ?? null,
@@ -558,20 +601,32 @@ export default function App() {
   }, []);
 
   const handleSaveProfile = async (name: string, studentClass: string) => {
+    const normalizedName = name.trim();
     const normalizedClass = studentClass.trim() || 'All Classes';
-    const res = await api.saveUserProfile({ userName: name, studentClass: normalizedClass });
-    window.localStorage.setItem(USER_NAME_STORAGE_KEY, name);
+    // Always save locally FIRST so Complete Profile works 100% offline & never shows "Failed to fetch"
+    window.localStorage.setItem(USER_NAME_STORAGE_KEY, normalizedName);
     window.localStorage.setItem(USER_CLASS_STORAGE_KEY, normalizedClass);
     if (firebaseUser) {
       window.localStorage.setItem(`${PROFILE_ONBOARDED_PREFIX}${firebaseUser.uid}`, '1');
     }
-    setStats(res.stats);
+    const localRes = localOfflineStore.saveUserProfile({
+      userName: normalizedName,
+      studentClass: normalizedClass,
+    });
+    setStats(localRes.stats);
     setShowNameModal(false);
+
+    // Mirror to backend and Firebase Cloud quietly in background
+    void api
+      .saveUserProfile({ userName: normalizedName, studentClass: normalizedClass })
+      .then((res) => setStats(res.stats))
+      .catch(() => {});
+
     if (isCloudAuthenticated && firebaseUser) {
       void ensureCloudUserProfile(firebaseUser, {
-        userName: name,
+        userName: normalizedName,
         studentClass: normalizedClass,
-        streakDays: res.stats.streakDays,
+        streakDays: localRes.stats.streakDays,
         theme: settings.theme,
         autoShareQuizzes: settings.autoShareQuizzes,
       }).catch((err) => setCloudError(err instanceof Error ? err.message : 'Cloud profile sync failed.'));
@@ -691,6 +746,46 @@ export default function App() {
     [pushNotification, pushQuizToCloud, settings.questionsPerCapture, upsertQuizInState]
   );
 
+  useEffect(() => {
+    isScreenScanPausedRef.current = isScreenScanPaused;
+  }, [isScreenScanPaused]);
+
+  useEffect(() => {
+    captureTargetQuizIdRef.current = captureTargetQuizId;
+  }, [captureTargetQuizId]);
+
+  useEffect(() => {
+    finderExtractedCountRef.current = finderExtractedCount;
+  }, [finderExtractedCount]);
+
+  const ensureScreenStudyQuiz = useCallback(
+    async (quizIdOverride?: string): Promise<string> => {
+      const existing = quizIdOverride ?? captureTargetQuizIdRef.current ?? activeQuizId;
+      if (existing) {
+        captureTargetQuizIdRef.current = existing;
+        setCaptureTargetQuizId(existing);
+        return existing;
+      }
+      const created = await api.createQuiz({
+        title: `Live Screen Study · ${new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}`,
+        subject: 'General',
+        isShared: settings.autoShareQuizzes,
+        sourceSummary: 'Screen Cast · AI Finder',
+      });
+      upsertQuizInState(created.quiz);
+      setStats(created.stats);
+      setActiveQuizId(created.quiz.id);
+      captureTargetQuizIdRef.current = created.quiz.id;
+      setCaptureTargetQuizId(created.quiz.id);
+      void pushQuizToCloud(created.quiz, true);
+      return created.quiz.id;
+    },
+    [activeQuizId, pushQuizToCloud, settings.autoShareQuizzes, upsertQuizInState]
+  );
+
   const stopScreenCapture = useCallback((keepOrbVisible = false) => {
     if (screenTimerRef.current !== null) {
       window.clearInterval(screenTimerRef.current);
@@ -701,10 +796,19 @@ export default function App() {
     if (screenVideoRef.current) {
       screenVideoRef.current.srcObject = null;
     }
+    if (isNativeAndroidOverlayAvailable()) {
+      void nativeFloatingOverlay.stopOverlaySession().catch(() => {
+        // ignore if already stopped
+      });
+    }
     lastScreenFingerprintRef.current = null;
+    isAutoExtractingRef.current = false;
+    isScreenScanPausedRef.current = false;
+    setIsScreenScanPaused(false);
     setIsCapturingScreen(false);
     if (!keepOrbVisible) {
       setOrbVisible(false);
+      captureTargetQuizIdRef.current = null;
       setCaptureTargetQuizId(null);
     }
   }, []);
@@ -712,26 +816,24 @@ export default function App() {
   const snapCurrentScreenFrame = useCallback(
     async (explicitQuizId?: string, force = false) => {
       const video = screenVideoRef.current;
-      const targetId = explicitQuizId ?? captureTargetQuizId ?? activeQuizId;
+      const targetId = explicitQuizId ?? captureTargetQuizIdRef.current ?? activeQuizId;
       if (!video || !targetId) return;
+      if (!force && isScreenScanPausedRef.current) return;
+      if (isAutoExtractingRef.current) return;
 
-      // Minimum 5-second cooldown between automatic screen captures so free-tier RPM is never flooded
+      // Minimum 5-second cooldown between automatic screen captures
       const nowMs = Date.now();
       if (!force && nowMs - lastAutoScreenCaptureAtRef.current < 5000) {
         return;
       }
 
-      frameCounterRef.current += 1;
-      const nowTime = new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-      const label = `Screen Capture #${frameCounterRef.current} (${nowTime})`;
-      const frame = captureFrameFromVideoElement(video, label);
+      const frame = captureFrameFromVideoElement(
+        video,
+        `Auto Screen Scan #${frameCounterRef.current + 1}`
+      );
       if (!frame) return;
 
-      // Smart change detection: skip sending unchanged frames to save API calls & prevent duplicates
+      // Lightweight client-side pixel-difference / visual hash check: silently skip unchanged frames
       if (!force && settings.autoDetectChangesOnly) {
         const changeScore = computeFrameChangeScore(
           lastScreenFingerprintRef.current,
@@ -743,36 +845,290 @@ export default function App() {
         }
       }
 
-      if (!force) {
-        lastAutoScreenCaptureAtRef.current = nowMs;
-      }
+      frameCounterRef.current += 1;
+      const nowTime = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const label = `Auto Screen Scan #${frameCounterRef.current} (${nowTime})`;
+
+      lastAutoScreenCaptureAtRef.current = nowMs;
       lastScreenFingerprintRef.current = frame.fingerprint ?? null;
       setLastCapturedPreview(frame.previewUrl);
-      await handleEnqueueExtraction({
-        quizId: targetId,
-        sourceType: 'screen',
-        sourceLabel: label,
-        images: [frame],
-        questionCount: Math.min(4, settings.questionsPerCapture),
-        manual: force,
-      });
+
+      isAutoExtractingRef.current = true;
+      try {
+        await handleEnqueueExtraction({
+          quizId: targetId,
+          sourceType: 'screen',
+          sourceLabel: label,
+          images: [{ ...frame, label }],
+          questionCount: Math.min(4, settings.questionsPerCapture),
+          manual: false,
+        });
+      } finally {
+        isAutoExtractingRef.current = false;
+      }
     },
     [
       activeQuizId,
-      captureTargetQuizId,
       handleEnqueueExtraction,
       settings.autoDetectChangesOnly,
       settings.questionsPerCapture,
     ]
   );
 
+  // Keep browser auto-scan interval cleanly synced with pause/resume & Settings cooldown (min 5s)
+  useEffect(() => {
+    if (!isCapturingScreen || isNativeAndroidOverlayAvailable()) return;
+    if (!screenStreamRef.current || !screenVideoRef.current) return;
+
+    if (screenTimerRef.current !== null) {
+      window.clearInterval(screenTimerRef.current);
+      screenTimerRef.current = null;
+    }
+
+    if (isScreenScanPaused) return;
+
+    const intervalMs = Math.max(5, settings.captureIntervalSec) * 1000;
+    const targetId = captureTargetQuizIdRef.current ?? undefined;
+    screenTimerRef.current = window.setInterval(() => {
+      void snapCurrentScreenFrame(targetId, false);
+    }, intervalMs);
+
+    return () => {
+      if (screenTimerRef.current !== null) {
+        window.clearInterval(screenTimerRef.current);
+        screenTimerRef.current = null;
+      }
+    };
+  }, [isCapturingScreen, isScreenScanPaused, settings.captureIntervalSec, snapCurrentScreenFrame]);
+
+  // Process a single frame captured automatically by native Android MediaProjection overlay
+  const processNativeCapturedFrame = useCallback(
+    async (frame: NativeCapturedFrame) => {
+      if (!frame?.frameId || !frame?.base64) return;
+      if (processingNativeFrameIdsRef.current.has(frame.frameId)) return;
+      processingNativeFrameIdsRef.current.add(frame.frameId);
+
+      try {
+        const targetId = await ensureScreenStudyQuiz();
+        const timeStr = new Date(frame.timestamp || Date.now()).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        const label = `YouTube Auto-Scan (${timeStr})`;
+        setLastCapturedPreview(`data:image/jpeg;base64,${frame.base64}`);
+
+        const res = await api.extractQuestions(targetId, {
+          sourceType: 'screen',
+          sourceLabel: label,
+          questionCount: Math.min(4, settings.questionsPerCapture),
+          manual: false,
+          images: [{ mimeType: 'image/jpeg', data: frame.base64, label }],
+        });
+
+        upsertQuizInState(res.quiz);
+        setStats(res.stats);
+        void pushQuizToCloud(res.quiz, true);
+
+        const nextExtracted = finderExtractedCountRef.current + res.addedQuestions.length;
+        finderExtractedCountRef.current = nextExtracted;
+        setFinderExtractedCount(nextExtracted);
+        setPendingNativeFrames((prev) => prev.filter((f) => f.frameId !== frame.frameId));
+
+        if (isNativeAndroidOverlayAvailable()) {
+          await nativeFloatingOverlay.ackFrame(frame.frameId).catch(() => {});
+          await nativeFloatingOverlay
+            .updateStatus({ extractedCount: nextExtracted })
+            .catch(() => {});
+        }
+      } catch (err) {
+        // Keep unextracted slide safely queued on disk + UI so zero YouTube slides are ever lost
+        setPendingNativeFrames((prev) =>
+          prev.some((f) => f.frameId === frame.frameId) ? prev : [...prev, frame]
+        );
+        const msg = err instanceof Error ? err.message : 'Could not extract slide yet.';
+        setCaptureError(msg);
+      } finally {
+        processingNativeFrameIdsRef.current.delete(frame.frameId);
+      }
+    },
+    [ensureScreenStudyQuiz, pushQuizToCloud, settings.questionsPerCapture, upsertQuizInState]
+  );
+
+  const drainNativePendingFrames = useCallback(async () => {
+    if (!isNativeAndroidOverlayAvailable()) return;
+    try {
+      const frames = await nativeFloatingOverlay.getPendingFrames();
+      setPendingNativeFrames(frames);
+      for (const frame of frames) {
+        await processNativeCapturedFrame(frame);
+      }
+    } catch {
+      // ignore cleanly
+    }
+  }, [processNativeCapturedFrame]);
+
+  // Subscribe to Native Android FloatingOverlay events & resume queue draining
+  useEffect(() => {
+    if (!isNativeAndroidOverlayAvailable()) return;
+    let active = true;
+    const handles: Array<{ remove: () => Promise<void> }> = [];
+
+    const initNativeOverlayBridge = async () => {
+      try {
+        const perm = await nativeFloatingOverlay.checkPermissions();
+        if (!active) return;
+        setNativeOverlayGranted(perm.overlayGranted);
+        setIsCapturingScreen(perm.running);
+        setIsScreenScanPaused(!perm.autoScanEnabled);
+        setNativeCapturedSlidesCount(perm.capturedCount);
+        setFinderSkippedUnchanged(perm.skippedCount);
+        if (perm.pendingCount > 0) {
+          void drainNativePendingFrames();
+        }
+      } catch {
+        // ignore if plugin unavailable
+      }
+
+      try {
+        const frameSub = await nativeFloatingOverlay.onFrameCaptured((frame) => {
+          if (!active) return;
+          if (typeof frame.capturedCount === 'number') {
+            setNativeCapturedSlidesCount(frame.capturedCount);
+          }
+          if (typeof frame.skippedCount === 'number') {
+            setFinderSkippedUnchanged(frame.skippedCount);
+          }
+          void processNativeCapturedFrame(frame);
+        });
+        handles.push(frameSub);
+
+        const stateSub = await nativeFloatingOverlay.onStateChanged((st) => {
+          if (!active) return;
+          setIsCapturingScreen(st.running);
+          setIsScreenScanPaused(!st.autoScanEnabled);
+          setNativeCapturedSlidesCount(st.capturedCount);
+          setFinderSkippedUnchanged(st.skippedCount);
+          if (!st.running) {
+            setOrbVisible(false);
+          }
+        });
+        handles.push(stateSub);
+      } catch {
+        // ignore listener registration failure
+      }
+    };
+
+    void initNativeOverlayBridge();
+
+    const handleReturnToApp = () => {
+      if (document.visibilityState === 'hidden') return;
+      void nativeFloatingOverlay
+        .checkPermissions()
+        .then((perm) => {
+          if (!active) return;
+          setNativeOverlayGranted(perm.overlayGranted);
+          setIsCapturingScreen(perm.running);
+          setIsScreenScanPaused(!perm.autoScanEnabled);
+          setNativeCapturedSlidesCount(perm.capturedCount);
+          setFinderSkippedUnchanged(perm.skippedCount);
+          if (perm.pendingCount > 0) {
+            void drainNativePendingFrames();
+          }
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener('focus', handleReturnToApp);
+    document.addEventListener('visibilitychange', handleReturnToApp);
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', handleReturnToApp);
+      document.removeEventListener('visibilitychange', handleReturnToApp);
+      handles.forEach((h) => void h.remove().catch(() => {}));
+    };
+  }, [drainNativePendingFrames, processNativeCapturedFrame]);
+
+  const handleRequestNativeOverlayPermission = useCallback(async () => {
+    if (!isNativeAndroidOverlayAvailable()) return;
+    setCaptureError(null);
+    try {
+      const res = await nativeFloatingOverlay.requestOverlayPermission();
+      setNativeOverlayGranted(res.overlayGranted);
+    } catch (err) {
+      setCaptureError(
+        err instanceof Error ? err.message : 'Could not open Android Overlay settings.'
+      );
+    }
+  }, []);
+
+  const startNativeOverlaySession = useCallback(async () => {
+    if (!isNativeAndroidOverlayAvailable()) return;
+    setCaptureError(null);
+    try {
+      const perm = await nativeFloatingOverlay.checkPermissions();
+      setNativeOverlayGranted(perm.overlayGranted);
+      if (!perm.overlayGranted) {
+        setFinderPermissionOpen(true);
+        return;
+      }
+      if (!perm.notificationGranted) {
+        await nativeFloatingOverlay.requestNotificationPermission().catch(() => {});
+      }
+
+      await ensureScreenStudyQuiz();
+      finderExtractedCountRef.current = 0;
+      setFinderExtractedCount(0);
+      setFinderSkippedUnchanged(0);
+      setNativeCapturedSlidesCount(0);
+
+      await nativeFloatingOverlay.startOverlaySession({
+        intervalSec: Math.max(5, settings.captureIntervalSec),
+        idleTimeoutSec: settings.orbIdleTimeoutSec,
+        idleOpacity: settings.orbIdleOpacity,
+        autoDetectChangesOnly: settings.autoDetectChangesOnly,
+        autoScanEnabled: true,
+        orbSize: settings.orbSize,
+      });
+
+      window.localStorage.setItem(FINDER_PERMISSION_GRANTED_KEY, '1');
+      setIsCapturingScreen(true);
+      setIsScreenScanPaused(false);
+      setOrbVisible(false);
+      setFinderPermissionOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not start Floating Ball.';
+      if (!msg.toLowerCase().includes('cancel')) {
+        setCaptureError(msg);
+      }
+      setFinderPermissionOpen(true);
+    }
+  }, [
+    ensureScreenStudyQuiz,
+    settings.autoDetectChangesOnly,
+    settings.captureIntervalSec,
+    settings.orbIdleOpacity,
+    settings.orbIdleTimeoutSec,
+    settings.orbSize,
+  ]);
+
   const startScreenCapture = useCallback(
     async (intervalSec: number, quizIdOverride?: string) => {
       setCaptureError(null);
+
+      // On installed Android APK, launch real native MediaProjection + SYSTEM_ALERT_WINDOW auto-scan
+      if (isNativeAndroidOverlayAvailable()) {
+        await startNativeOverlaySession();
+        return;
+      }
+
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-        setCaptureError(
-          'Live browser screen sharing is not available in this mobile browser. Use Camera Auto-Scan or Add Photos to extract Hindi questions.'
-        );
+        setCaptureError(null);
         setFinderPermissionOpen(true);
         return;
       }
@@ -789,31 +1145,20 @@ export default function App() {
         video.srcObject = stream;
         await video.play();
 
-        let targetId = quizIdOverride ?? captureTargetQuizId ?? activeQuizId;
-        if (!targetId) {
-          const created = await api.createQuiz({
-            title: `Live Screen Study · ${new Date().toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}`,
-            subject: 'General',
-            isShared: settings.autoShareQuizzes,
-            sourceSummary: 'Screen Cast · AI Finder',
-          });
-          upsertQuizInState(created.quiz);
-          setStats(created.stats);
-          setActiveQuizId(created.quiz.id);
-          targetId = created.quiz.id;
-        }
+        const targetId = await ensureScreenStudyQuiz(quizIdOverride);
 
         screenStreamRef.current = stream;
         screenVideoRef.current = video;
         frameCounterRef.current = 0;
         lastScreenFingerprintRef.current = null;
+        lastAutoScreenCaptureAtRef.current = 0;
+        isAutoExtractingRef.current = false;
+        isScreenScanPausedRef.current = false;
+        finderExtractedCountRef.current = 0;
+
         setFinderExtractedCount(0);
         setFinderSkippedUnchanged(0);
-
-        setCaptureTargetQuizId(targetId);
+        setIsScreenScanPaused(false);
         setIsCapturingScreen(true);
         setOrbVisible(true);
         setFinderPermissionOpen(false);
@@ -826,71 +1171,111 @@ export default function App() {
           };
         }
 
+        // Initial automatic frame scan shortly after stream is ready (zero user tap needed)
         window.setTimeout(() => {
-          void snapCurrentScreenFrame(targetId ?? undefined, true);
-        }, 1800);
+          if (screenStreamRef.current && !isScreenScanPausedRef.current) {
+            void snapCurrentScreenFrame(targetId, false);
+          }
+        }, 1600);
 
+        // Continuous automatic background capture loop (min 5s, default 6s)
+        if (screenTimerRef.current !== null) {
+          window.clearInterval(screenTimerRef.current);
+        }
         screenTimerRef.current = window.setInterval(() => {
-          void snapCurrentScreenFrame(targetId ?? undefined, false);
-        }, Math.max(8, intervalSec) * 1000);
+          void snapCurrentScreenFrame(targetId, false);
+        }, Math.max(5, intervalSec) * 1000);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (msg.toLowerCase().includes('cancel') || msg.toLowerCase().includes('denied')) {
           setCaptureError(
-            'Screen capture permission was cancelled. Grant permission to start finding questions, or use Camera Auto-Scan / Add Photos.'
+            'Screen capture permission was cancelled. Grant permission once to enable automatic continuous scanning.'
           );
         } else {
           setCaptureError(
-            'Could not start browser screen sharing here. You can still use Camera Auto-Scan, Add Photos, or Upload Video.'
+            'Could not start browser screen sharing here. You can still use Camera Auto-Scan or Add Photos.'
           );
         }
         setFinderPermissionOpen(true);
       }
     },
-    [
-      activeQuizId,
-      captureTargetQuizId,
-      settings.autoShareQuizzes,
-      snapCurrentScreenFrame,
-      stopScreenCapture,
-      upsertQuizInState,
-    ]
+    [ensureScreenStudyQuiz, snapCurrentScreenFrame, startNativeOverlaySession, stopScreenCapture]
   );
 
+  // Single tap on central + button: immediately start automatic continuous scanning session!
   const launchFinderWithoutRepeatPrompt = useCallback(() => {
-    const alreadyGranted =
-      window.localStorage.getItem(FINDER_PERMISSION_GRANTED_KEY) === '1';
-    if (!alreadyGranted) {
+    if (isNativeAndroidOverlayAvailable()) {
+      void nativeFloatingOverlay
+        .checkPermissions()
+        .then((perm) => {
+          setNativeOverlayGranted(perm.overlayGranted);
+          if (perm.overlayGranted) {
+            void startNativeOverlaySession();
+          } else {
+            setFinderPermissionOpen(true);
+          }
+        })
+        .catch(() => setFinderPermissionOpen(true));
+      return;
+    }
+
+    const canCaptureScreen =
+      !isNativeCapacitorApp() && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
+    if (!canCaptureScreen) {
+      // Honest mobile browser boundary: show capability modal with Camera Auto-Scan & Add Photos
       setFinderPermissionOpen(true);
       return;
     }
-    if (typeof navigator.mediaDevices?.getDisplayMedia === 'function') {
-      void startScreenCapture(settings.captureIntervalSec);
-    } else {
-      setCaptureInitialFocus('camera');
-      setActiveTab('capture');
-    }
-  }, [settings.captureIntervalSec, startScreenCapture]);
+
+    // Desktop browser: request screen-capture permission once and immediately start automatic loop
+    void startScreenCapture(settings.captureIntervalSec);
+  }, [settings.captureIntervalSec, startNativeOverlaySession, startScreenCapture]);
 
   // Triggered by the central glowing Plus (+) button in BottomNav
   const handleCentralPlusButton = () => {
     setCaptureError(null);
     if (isCapturingScreen) {
-      stopScreenCapture(false);
+      if (isNativeAndroidOverlayAvailable()) {
+        setFinderPermissionOpen(true);
+      } else {
+        stopScreenCapture(false);
+      }
       return;
     }
     launchFinderWithoutRepeatPrompt();
   };
 
-  // Triggered when tapping the Floating AI Orb itself
+  // STRICT ORB CONTROL: Single tap ONLY pauses / resumes automatic scanning (NEVER manual screenshot!)
   const handleToggleOrbActive = () => {
-    if (isCapturingScreen) {
-      // Stop detection & keep orb visible in inactive state (no rotating glow)
-      stopScreenCapture(true);
-    } else {
+    if (!isCapturingScreen) {
       launchFinderWithoutRepeatPrompt();
+      return;
+    }
+    const nextPaused = !isScreenScanPaused;
+    isScreenScanPausedRef.current = nextPaused;
+    setIsScreenScanPaused(nextPaused);
+
+    if (isNativeAndroidOverlayAvailable()) {
+      void nativeFloatingOverlay.setAutoScan(!nextPaused).catch(() => {});
     }
   };
+
+  const handleMinimizeToStudyApp = useCallback(async () => {
+    if (!isNativeAndroidOverlayAvailable()) return;
+    try {
+      await nativeFloatingOverlay.minimizeApp();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleClearPendingSlides = useCallback(async () => {
+    setPendingNativeFrames([]);
+    if (isNativeAndroidOverlayAvailable()) {
+      await nativeFloatingOverlay.clearPendingFrames().catch(() => {});
+    }
+  }, []);
 
   const handleNewSession = () => {
     setEphemeralWeakQuiz(null);
@@ -1481,26 +1866,6 @@ export default function App() {
     );
   }
 
-  // Newly created Email/Password account verification gate (with option to continue locally)
-  if (firebaseUser && !firebaseUser.emailVerified && !bypassUnverifiedThisSession) {
-    return (
-      <AuthWelcomeScreen
-        unverifiedUser={firebaseUser}
-        onAuthenticated={handleAuthComplete}
-        onSkipForNow={() => setBypassUnverifiedThisSession(true)}
-        onContinueUnverified={() => {
-          setBypassUnverifiedThisSession(true);
-          const alreadyOnboarded =
-            window.localStorage.getItem(`${PROFILE_ONBOARDED_PREFIX}${firebaseUser.uid}`) === '1';
-          const savedLocalName = window.localStorage.getItem(USER_NAME_STORAGE_KEY)?.trim() || '';
-          if (!alreadyOnboarded && !savedLocalName) {
-            setShowNameModal(true);
-          }
-        }}
-      />
-    );
-  }
-
   return (
     <div className="cosmic-canvas flex h-screen w-screen overflow-hidden text-slate-900 dark:text-slate-100">
       {/* Left ChatGPT / Gemini-style Slide-Out History Sidebar */}
@@ -1775,6 +2140,8 @@ export default function App() {
               cloudSyncing={cloudSyncing}
               cloudError={cloudError}
               onSignOutGoogle={handleSignOutGoogle}
+              onResendVerification={handleResendVerificationEmail}
+              onCheckEmailVerified={handleCheckEmailVerified}
               onUpdateSettings={handleUpdateSettings}
               onUpdateUserProfile={handleSaveProfile}
               onResetProfile={handleResetProfile}
@@ -1783,7 +2150,6 @@ export default function App() {
               onOpenAdminVault={() => setAdminModalOpen(true)}
               onTestFloatingOrb={() => {
                 setOrbVisible(true);
-                launchFinderWithoutRepeatPrompt();
               }}
             />
           ) : activeTab === 'quiz' && (ephemeralWeakQuiz || activeQuiz) ? (
@@ -1860,15 +2226,24 @@ export default function App() {
       <FloatingQuestionFinder
         orbVisible={orbVisible}
         isCapturing={isCapturingScreen}
+        isPaused={isScreenScanPaused}
         isAnalyzing={activeJobsCount > 0}
         extractedCount={finderExtractedCount}
+        capturedSlidesCount={nativeCapturedSlidesCount}
         skippedUnchangedCount={finderSkippedUnchanged}
+        pendingSlidesCount={pendingNativeFrames.length}
+        nativeOverlayGranted={nativeOverlayGranted}
         activeQuizTitle={captureQuizTitle}
         settings={settings}
         permissionSheetOpen={finderPermissionOpen}
         captureError={captureError}
         onClosePermissionSheet={() => setFinderPermissionOpen(false)}
         onRequestBrowserScreenCapture={() => startScreenCapture(settings.captureIntervalSec)}
+        onRequestNativeOverlayPermission={handleRequestNativeOverlayPermission}
+        onStartNativeOverlaySession={startNativeOverlaySession}
+        onMinimizeToStudyApp={handleMinimizeToStudyApp}
+        onProcessPendingSlides={drainNativePendingFrames}
+        onClearPendingSlides={handleClearPendingSlides}
         onSwitchToCameraAutoScan={() => {
           window.localStorage.setItem(FINDER_PERMISSION_GRANTED_KEY, '1');
           setCaptureInitialFocus('camera');
@@ -1879,7 +2254,6 @@ export default function App() {
           setCaptureInitialFocus('photos');
           setActiveTab('capture');
         }}
-        onSnapNow={() => snapCurrentScreenFrame(undefined, true)}
         onToggleOrbActive={handleToggleOrbActive}
         onRemoveOrbAndStop={() => stopScreenCapture(false)}
         onOpenActiveQuiz={() => {

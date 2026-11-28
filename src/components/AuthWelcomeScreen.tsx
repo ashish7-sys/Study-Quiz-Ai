@@ -17,6 +17,7 @@ import {
 import {
   FIREBASE_AUTH_PROVIDERS_URL,
   formatFirebaseAuthError,
+  isNativeCapacitorApp,
   reloadCurrentUser,
   resendVerificationEmail,
   sendPasswordReset,
@@ -50,6 +51,7 @@ export function AuthWelcomeScreen({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showConsoleLink, setShowConsoleLink] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const isNativeAndroid = isNativeCapacitorApp();
 
   const handleGoogle = async () => {
     setErrorMsg(null);
@@ -255,46 +257,50 @@ export function AuthWelcomeScreen({
           ) : (
             /* Standard Dual-Method Sign-In / Sign-Up Screen */
             <div className="space-y-4">
-              {/* Method 1: Continue with Google */}
-              <button
-                type="button"
-                disabled={busyGoogle || busyEmail}
-                onClick={() => void handleGoogle()}
-                className="flex w-full items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-900 shadow-sm transition-all hover:border-purple-400 hover:bg-slate-50 active:scale-[0.99] disabled:opacity-60 dark:border-white/15 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
-              >
-                {busyGoogle ? (
-                  <Loader2 className="h-5 w-5 animate-spin text-purple-600" />
-                ) : (
-                  <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.29A7.18 7.18 0 0 1 4.9 12c0-.79.14-1.56.38-2.29V6.61H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.1z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.76c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1c.95-2.84 3.6-4.95 6.72-4.95z"
-                    />
-                  </svg>
-                )}
-                <span>{busyGoogle ? 'Connecting Google...' : 'Continue with Google'}</span>
-              </button>
+              {/* Method 1: Continue with Google (Shown on top on Web; on Android APK Email/Password is primary to avoid WebView OAuth block) */}
+              {!isNativeAndroid && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyGoogle || busyEmail}
+                    onClick={() => void handleGoogle()}
+                    className="flex w-full items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-900 shadow-sm transition-all hover:border-purple-400 hover:bg-slate-50 active:scale-[0.99] disabled:opacity-60 dark:border-white/15 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
+                  >
+                    {busyGoogle ? (
+                      <Loader2 className="h-5 w-5 animate-spin text-purple-600" />
+                    ) : (
+                      <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.29A7.18 7.18 0 0 1 4.9 12c0-.79.14-1.56.38-2.29V6.61H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.1z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.76c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1c.95-2.84 3.6-4.95 6.72-4.95z"
+                        />
+                      </svg>
+                    )}
+                    <span>{busyGoogle ? 'Connecting Google...' : 'Continue with Google'}</span>
+                  </button>
 
-              {/* Divider */}
-              <div className="relative flex items-center py-1">
-                <div className="flex-1 border-t border-slate-200 dark:border-purple-500/25" />
-                <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-indigo-300/65">
-                  or with Email &amp; Password
-                </span>
-                <div className="flex-1 border-t border-slate-200 dark:border-purple-500/25" />
-              </div>
+                  {/* Divider */}
+                  <div className="relative flex items-center py-1">
+                    <div className="flex-1 border-t border-slate-200 dark:border-purple-500/25" />
+                    <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-indigo-300/65">
+                      or with Email &amp; Password
+                    </span>
+                    <div className="flex-1 border-t border-slate-200 dark:border-purple-500/25" />
+                  </div>
+                </>
+              )}
 
               {/* Method 2: Email & Password Mode Switcher */}
               <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-[#0b0822]">

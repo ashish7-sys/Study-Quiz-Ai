@@ -8,28 +8,139 @@ import type {
   SourceType,
   StudyProfileStats,
 } from '../types';
+import { isNativeCapacitorApp } from '../firebase';
+import { localOfflineStore, syncServerSnapshotToLocal } from './localOfflineStore';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
+const CUSTOM_API_URL_KEY = 'studyquiz_custom_api_url';
+const ENV_API_BASE_URL =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const resolvedUrl = url.startsWith('http://') || url.startsWith('https://') ? url : `${API_BASE_URL}${url}`;
-  const res = await fetch(resolvedUrl, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
+let backendOfflineUntilMs = 0;
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const message =
-      typeof data?.error === 'string' && data.error.trim()
-        ? data.error
-        : `Request failed (${res.status})`;
-    throw new Error(message);
+export function getActiveApiBaseUrl(): string {
+  if (typeof window !== 'undefined') {
+    const custom = window.localStorage.getItem(CUSTOM_API_URL_KEY)?.trim().replace(/\/+$/, '');
+    if (custom) return custom;
   }
-  return data as T;
+  return ENV_API_BASE_URL;
+}
+
+export function setCustomApiBaseUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  const cleaned = url.trim().replace(/\/+$/, '');
+  if (cleaned) {
+    window.localStorage.setItem(CUSTOM_API_URL_KEY, cleaned);
+  } else {
+    window.localStorage.removeItem(CUSTOM_API_URL_KEY);
+  }
+  backendOfflineUntilMs = 0;
+}
+
+function canReachExpressBackend(): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  if (Date.now() < backendOfflineUntilMs) {
+    return false;
+  }
+  // Inside installed Capacitor Android APK (https://localhost), there is NO local Express server
+  // unless an explicit public backend URL is configured.
+  if (isNativeCapacitorApp() && !getActiveApiBaseUrl()) {
+    return false;
+  }
+  return true;
+}
+
+function markBackendTemporarilyOffline(): void {
+  backendOfflineUntilMs = Date.now() + 20_000;
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 4500
+): Promise<T> {
+  const baseUrl = getActiveApiBaseUrl();
+  const resolvedUrl =
+    url.startsWith('http://') || url.startsWith('https://') ? url : `${baseUrl}${url}`;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(resolvedUrl, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(`Non-JSON response (${res.status})`);
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message =
+        typeof data?.error === 'string' && data.error.trim()
+          ? data.error
+          : `Request failed (${res.status})`;
+      throw new Error(message);
+    }
+    return data as T;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function requestAiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(
+      'You are offline. Turn on Mobile Data, Wi-Fi, or Bluetooth internet to use AI features — all saved quizzes, CBT exams, flashcards, and Weak Bank still work offline!'
+    );
+  }
+  if (isNativeCapacitorApp() && !getActiveApiBaseUrl()) {
+    throw new Error(
+      'AI server URL is not configured in this APK yet. Open Settings → AI Server URL to connect your backend, or use offline Quizzes, CBT Exams, Flashcards & Weak Bank anytime.'
+    );
+  }
+  try {
+    return await fetchJsonWithTimeout<T>(url, init, 45_000);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (
+      msg.includes('Failed to fetch') ||
+      msg.includes('NetworkError') ||
+      msg.includes('AbortError') ||
+      msg.includes('Non-JSON response')
+    ) {
+      throw new Error(
+        'Could not reach the AI server right now. Check your internet connection (Mobile Data / Wi-Fi) or server URL in Settings.'
+      );
+    }
+    throw err;
+  }
+}
+
+async function withLocalFallback<T>(
+  remoteCall: () => Promise<T>,
+  localCall: () => T,
+  onRemoteSuccess?: (data: T) => void
+): Promise<T> {
+  if (!canReachExpressBackend()) {
+    return localCall();
+  }
+  try {
+    const data = await remoteCall();
+    onRemoteSuccess?.(data);
+    return data;
+  } catch {
+    markBackendTemporarilyOffline();
+    return localCall();
+  }
 }
 
 export const api = {
@@ -38,41 +149,78 @@ export const api = {
     stats: StudyProfileStats;
     settings: AppSettings;
   }> {
-    return requestJson('/api/quizzes');
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{
+          quizzes: QuizFile[];
+          stats: StudyProfileStats;
+          settings: AppSettings;
+        }>('/api/quizzes'),
+      () => localOfflineStore.listQuizzes(),
+      (data) => syncServerSnapshotToLocal(data)
+    );
   },
 
   saveUserName(userName: string, studentClass?: string): Promise<{ stats: StudyProfileStats }> {
-    return requestJson('/api/profile', {
-      method: 'PATCH',
-      body: JSON.stringify({ userName, ...(studentClass !== undefined ? { studentClass } : {}) }),
-    });
+    const payload = { userName, ...(studentClass !== undefined ? { studentClass } : {}) };
+    const localRes = localOfflineStore.saveUserProfile(payload);
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ stats: StudyProfileStats }>('/api/profile', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => localRes,
+      (data) => syncServerSnapshotToLocal({ stats: data.stats })
+    );
   },
 
   saveUserProfile(payload: {
     userName?: string;
     studentClass?: string;
   }): Promise<{ stats: StudyProfileStats }> {
-    return requestJson('/api/profile', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
+    // Always persist locally FIRST so profile save works offline & never fails with "Failed to fetch"
+    const localRes = localOfflineStore.saveUserProfile(payload);
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ stats: StudyProfileStats }>('/api/profile', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => localRes,
+      (data) => syncServerSnapshotToLocal({ stats: data.stats })
+    );
   },
 
   resetUserName(): Promise<{ stats: StudyProfileStats }> {
-    return requestJson('/api/profile', {
-      method: 'DELETE',
-    });
+    const localRes = localOfflineStore.resetUserName();
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ stats: StudyProfileStats }>('/api/profile', {
+          method: 'DELETE',
+        }),
+      () => localRes
+    );
   },
 
   updateSettings(patch: Partial<AppSettings>): Promise<{ settings: AppSettings }> {
-    return requestJson('/api/settings', {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
+    const localRes = localOfflineStore.updateSettings(patch);
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ settings: AppSettings }>('/api/settings', {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        }),
+      () => localRes,
+      (data) => syncServerSnapshotToLocal({ settings: data.settings })
+    );
   },
 
   downloadBackup(): Promise<Record<string, unknown>> {
-    return requestJson('/api/backup');
+    return withLocalFallback(
+      () => fetchJsonWithTimeout<Record<string, unknown>>('/api/backup'),
+      () => localOfflineStore.downloadBackup()
+    );
   },
 
   restoreBackup(payload: unknown): Promise<{
@@ -80,10 +228,19 @@ export const api = {
     stats: StudyProfileStats;
     settings: AppSettings;
   }> {
-    return requestJson('/api/backup/restore', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{
+          quizzes: QuizFile[];
+          stats: StudyProfileStats;
+          settings: AppSettings;
+        }>('/api/backup/restore', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => localOfflineStore.restoreBackup(payload),
+      (data) => syncServerSnapshotToLocal(data)
+    );
   },
 
   createQuiz(payload: {
@@ -92,16 +249,21 @@ export const api = {
     isShared?: boolean;
     sourceSummary?: string;
   }): Promise<{ quiz: QuizFile; stats: StudyProfileStats }> {
-    return requestJson('/api/quizzes', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ quiz: QuizFile; stats: StudyProfileStats }>('/api/quizzes', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => localOfflineStore.createQuiz(payload),
+      (data) => syncServerSnapshotToLocal({ quizzes: [data.quiz], stats: data.stats })
+    );
   },
 
   createWeakPracticeQuiz(
     questionIds: string[]
   ): Promise<{ quiz: QuizFile; stats: StudyProfileStats }> {
-    return requestJson('/api/quizzes/weak-practice', {
+    return fetchJsonWithTimeout('/api/quizzes/weak-practice', {
       method: 'POST',
       body: JSON.stringify({ questionIds }),
     });
@@ -117,32 +279,62 @@ export const api = {
     masteredCount: number;
     stats: StudyProfileStats;
   }> {
-    return requestJson('/api/weak-bank/practice-submit', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{
+          quizzes: QuizFile[];
+          attempt: QuizAttemptSummary;
+          masteredCount: number;
+          stats: StudyProfileStats;
+        }>('/api/weak-bank/practice-submit', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => localOfflineStore.submitWeakPracticeAttempt(payload),
+      (data) => syncServerSnapshotToLocal({ quizzes: data.quizzes, stats: data.stats })
+    );
   },
 
   cloneQuiz(quizId: string): Promise<{ quiz: QuizFile; stats: StudyProfileStats }> {
-    return requestJson(`/api/quizzes/${encodeURIComponent(quizId)}/clone`, {
-      method: 'POST',
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ quiz: QuizFile; stats: StudyProfileStats }>(
+          `/api/quizzes/${encodeURIComponent(quizId)}/clone`,
+          { method: 'POST' }
+        ),
+      () => localOfflineStore.cloneQuiz(quizId),
+      (data) => syncServerSnapshotToLocal({ quizzes: [data.quiz], stats: data.stats })
+    );
   },
 
   updateQuiz(
     id: string,
     patch: Partial<Pick<QuizFile, 'title' | 'subject' | 'pinned' | 'isShared'>>
   ): Promise<{ quiz: QuizFile; stats: StudyProfileStats }> {
-    return requestJson(`/api/quizzes/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ quiz: QuizFile; stats: StudyProfileStats }>(
+          `/api/quizzes/${encodeURIComponent(id)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+          }
+        ),
+      () => localOfflineStore.updateQuiz(id, patch),
+      (data) => syncServerSnapshotToLocal({ quizzes: [data.quiz], stats: data.stats })
+    );
   },
 
   deleteQuiz(id: string): Promise<{ deleted: boolean; stats: StudyProfileStats }> {
-    return requestJson(`/api/quizzes/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
+    const localRes = localOfflineStore.deleteQuiz(id);
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ deleted: boolean; stats: StudyProfileStats }>(
+          `/api/quizzes/${encodeURIComponent(id)}`,
+          { method: 'DELETE' }
+        ),
+      () => localRes
+    );
   },
 
   extractQuestions(
@@ -168,7 +360,7 @@ export const api = {
     poolUsed?: string;
     stats: StudyProfileStats;
   }> {
-    return requestJson(`/api/quizzes/${encodeURIComponent(quizId)}/extract`, {
+    return requestAiJson(`/api/quizzes/${encodeURIComponent(quizId)}/extract`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -186,10 +378,19 @@ export const api = {
     attempt: QuizAttemptSummary;
     stats: StudyProfileStats;
   }> {
-    return requestJson(`/api/quizzes/${encodeURIComponent(quizId)}/attempt`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{
+          quiz: QuizFile;
+          attempt: QuizAttemptSummary;
+          stats: StudyProfileStats;
+        }>(`/api/quizzes/${encodeURIComponent(quizId)}/attempt`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => localOfflineStore.recordAttempt(quizId, payload),
+      (data) => syncServerSnapshotToLocal({ quizzes: [data.quiz], stats: data.stats })
+    );
   },
 
   updateQuestion(
@@ -200,16 +401,28 @@ export const api = {
       answeredCorrect?: boolean;
     }
   ): Promise<{ quizId: string; question: QuizQuestion; stats: StudyProfileStats }> {
-    return requestJson(`/api/questions/${encodeURIComponent(questionId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ quizId: string; question: QuizQuestion; stats: StudyProfileStats }>(
+          `/api/questions/${encodeURIComponent(questionId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+          }
+        ),
+      () => localOfflineStore.updateQuestion(questionId, patch)
+    );
   },
 
   deleteQuestion(questionId: string): Promise<{ deleted: boolean; stats: StudyProfileStats }> {
-    return requestJson(`/api/questions/${encodeURIComponent(questionId)}`, {
-      method: 'DELETE',
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{ deleted: boolean; stats: StudyProfileStats }>(
+          `/api/questions/${encodeURIComponent(questionId)}`,
+          { method: 'DELETE' }
+        ),
+      () => localOfflineStore.deleteQuestion(questionId)
+    );
   },
 
   explainQuestionFull(payload: {
@@ -228,7 +441,7 @@ export const api = {
     modelLabel: string;
     poolUsed: string;
   }> {
-    return requestJson('/api/explain-question', {
+    return requestAiJson('/api/explain-question', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -241,7 +454,7 @@ export const api = {
     explanation: string;
     userDoubt: string;
   }): Promise<{ answer: string; modelUsed?: string; modelLabel?: string; poolUsed?: string }> {
-    return requestJson('/api/tutor/explain', {
+    return requestAiJson('/api/tutor/explain', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -253,7 +466,7 @@ export const api = {
     modelUsed: string;
     modelLabel: string;
   }> {
-    return requestJson('/api/tts/speak', {
+    return requestAiJson('/api/tts/speak', {
       method: 'POST',
       body: JSON.stringify({ text }),
     });
@@ -277,7 +490,7 @@ export const api = {
     modelLabel: string;
     poolUsed: string;
   }> {
-    return requestJson('/api/chat', {
+    return requestAiJson('/api/chat', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -287,7 +500,17 @@ export const api = {
     pools: import('../types').AiPoolRuntimeInfo[];
     settings: AppSettings;
   }> {
-    return requestJson('/api/ai/models');
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{
+          pools: import('../types').AiPoolRuntimeInfo[];
+          settings: AppSettings;
+        }>('/api/ai/models'),
+      () => ({
+        pools: [],
+        settings: localOfflineStore.listQuizzes().settings,
+      })
+    );
   },
 
   updateAiModels(payload: {
@@ -297,14 +520,26 @@ export const api = {
     pools: import('../types').AiPoolRuntimeInfo[];
     settings: AppSettings;
   }> {
-    return requestJson('/api/ai/models', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
+    return withLocalFallback(
+      () =>
+        fetchJsonWithTimeout<{
+          pools: import('../types').AiPoolRuntimeInfo[];
+          settings: AppSettings;
+        }>('/api/ai/models', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => ({
+        pools: [],
+        settings: localOfflineStore.updateSettings(
+          payload.aiRouter ? { aiRouter: payload.aiRouter } : {}
+        ).settings,
+      })
+    );
   },
 
   getAdminStatus(token?: string | null): Promise<AdminStatusResponse> {
-    return requestJson('/api/admin/status', {
+    return fetchJsonWithTimeout('/api/admin/status', {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
   },
@@ -315,7 +550,7 @@ export const api = {
     setupRequired: boolean;
     stats: AdminStatusResponse['stats'];
   }> {
-    return requestJson('/api/admin/setup', {
+    return fetchJsonWithTimeout('/api/admin/setup', {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
@@ -326,21 +561,21 @@ export const api = {
     authenticated: boolean;
     stats: AdminStatusResponse['stats'];
   }> {
-    return requestJson('/api/admin/login', {
+    return fetchJsonWithTimeout('/api/admin/login', {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
   },
 
   logoutAdmin(token: string): Promise<{ ok: boolean }> {
-    return requestJson('/api/admin/logout', {
+    return fetchJsonWithTimeout('/api/admin/logout', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
     });
   },
 
   exportDatabase(token: string): Promise<Record<string, unknown>> {
-    return requestJson('/api/admin/export', {
+    return fetchJsonWithTimeout('/api/admin/export', {
       headers: { Authorization: `Bearer ${token}` },
     });
   },
@@ -350,7 +585,7 @@ export const api = {
     stats: StudyProfileStats;
     adminStats: AdminStatusResponse['stats'];
   }> {
-    return requestJson('/api/admin/reset-seed', {
+    return fetchJsonWithTimeout('/api/admin/reset-seed', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -361,7 +596,7 @@ export const api = {
     stats: StudyProfileStats;
     adminStats: AdminStatusResponse['stats'];
   }> {
-    return requestJson('/api/admin/clear-all', {
+    return fetchJsonWithTimeout('/api/admin/clear-all', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
     });

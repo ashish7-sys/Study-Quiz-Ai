@@ -32,7 +32,7 @@ import type {
   ModelPoolId,
   StudyProfileStats,
 } from '../types';
-import { api } from '../services/api';
+import { api, getActiveApiBaseUrl, setCustomApiBaseUrl } from '../services/api';
 import { LearnAboutModal } from './LearnAboutModal';
 
 interface SettingsViewProps {
@@ -42,6 +42,8 @@ interface SettingsViewProps {
   cloudSyncing: boolean;
   cloudError: string | null;
   onSignOutGoogle: () => Promise<void>;
+  onResendVerification?: () => Promise<void>;
+  onCheckEmailVerified?: () => Promise<boolean>;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onUpdateUserProfile: (name: string, studentClass: string) => Promise<void>;
   onResetProfile: () => Promise<void>;
@@ -58,6 +60,8 @@ export function SettingsView({
   cloudSyncing,
   cloudError,
   onSignOutGoogle,
+  onResendVerification,
+  onCheckEmailVerified,
   onUpdateSettings,
   onUpdateUserProfile,
   onResetProfile,
@@ -89,14 +93,16 @@ export function SettingsView({
   const [customModelId, setCustomModelId] = useState('');
   const [customModelLabel, setCustomModelLabel] = useState('');
   const [customModelPool, setCustomModelPool] = useState<ModelPoolId>('vision_quiz');
+  const [apiServerUrlInput, setApiServerUrlInput] = useState(() => getActiveApiBaseUrl());
 
   const fetchAiRouterState = useCallback(async () => {
     setRouterLoading(true);
     try {
       const res = await api.getAiModels();
       setPools(res.pools);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to load AI model router.');
+    } catch {
+      // Offline or local-only mode: keep pools empty cleanly without showing an error banner
+      setPools([]);
     } finally {
       setRouterLoading(false);
     }
@@ -221,6 +227,23 @@ export function SettingsView({
     window.setTimeout(() => setStatusMessage(null), 3500);
   };
 
+  const handleSaveApiServerUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = apiServerUrlInput.trim().replace(/\/+$/, '');
+    if (cleaned && !/^https?:\/\//i.test(cleaned)) {
+      setErrorMessage('Server URL must start with https:// or http://');
+      return;
+    }
+    setCustomApiBaseUrl(cleaned);
+    setApiServerUrlInput(cleaned);
+    flashStatus(
+      cleaned
+        ? 'AI Server URL saved! Refreshing available AI models...'
+        : 'AI Server URL cleared (using default / offline-first mode).'
+    );
+    void fetchAiRouterState();
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = nameInput.trim();
@@ -313,6 +336,34 @@ export function SettingsView({
                 <span>Sign Out</span>
               </button>
             </div>
+
+            {!cloudUser.emailVerified && onResendVerification && onCheckEmailVerified && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-3 dark:border-purple-500/20">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onCheckEmailVerified().then((ok) => {
+                      if (ok) flashStatus('Email verified! Firebase Cloud Sync is now active.');
+                      else flashStatus('Not verified yet — click the link in your inbox first.');
+                    });
+                  }}
+                  className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                >
+                  I&apos;ve Verified
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onResendVerification()
+                      .then(() => flashStatus(`Verification email sent to ${cloudUser.email}.`))
+                      .catch((e) => setErrorMessage(e instanceof Error ? e.message : 'Could not send email.'));
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-purple-500/30 dark:bg-[#120d2f] dark:text-indigo-100"
+                >
+                  Resend Verification Email
+                </button>
+              </div>
+            )}
 
             {cloudError && (
               <p className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-300">
@@ -462,6 +513,38 @@ export function SettingsView({
                 Routes Vision Quiz Extraction, High-Quota Text, Live Unlimited Full Explain, Embeddings, and Hindi Audio across free-tier models in priority order. If any model hits rate limits or high demand, it enters a 60s cooldown and fails over immediately. Paid/0-quota models are blocked automatically.
               </p>
             </div>
+
+            {/* Optional AI Server URL (for installed Android APK) */}
+            <form
+              onSubmit={handleSaveApiServerUrl}
+              className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-purple-500/20 dark:bg-[#0d0a26]"
+            >
+              <label
+                htmlFor="ai-server-url-input"
+                className="block font-semibold text-slate-900 dark:text-white"
+              >
+                AI Server URL (Optional · For Android APK)
+              </label>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-indigo-200/75">
+                Saved quizzes, CBT exams, flashcards, and Weak Bank work 100% offline. For AI Chat / Camera Scan inside an installed APK, paste your publicly hosted backend URL here (leave blank on Web).
+              </p>
+              <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="ai-server-url-input"
+                  type="url"
+                  value={apiServerUrlInput}
+                  onChange={(e) => setApiServerUrlInput(e.target.value)}
+                  placeholder="https://your-studyquiz-server.onrender.com"
+                  className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 whitespace-nowrap"
+                >
+                  Save Server URL
+                </button>
+              </div>
+            </form>
 
             {/* Pools Accordion */}
             <div className="space-y-2.5">
@@ -692,11 +775,12 @@ export function SettingsView({
                   }
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 dark:border-purple-500/25 dark:bg-[#0d0a26] dark:text-white"
                 >
+                  <option value={5}>Every 5 seconds (Fastest)</option>
+                  <option value={6}>Every 6 seconds (Recommended)</option>
                   <option value={10}>Every 10 seconds</option>
                   <option value={15}>Every 15 seconds</option>
-                  <option value={20}>Every 20 seconds (Balanced)</option>
+                  <option value={20}>Every 20 seconds</option>
                   <option value={30}>Every 30 seconds</option>
-                  <option value={60}>Every 60 seconds</option>
                 </select>
               </div>
 
