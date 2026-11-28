@@ -7,9 +7,8 @@ workflows:
       node: 22
       java: 21
       vars:
-        # Leave empty for offline-first + Firebase Cloud mode, or set to your publicly hosted StudyQuiz AI server URL for in-APK Gemini AI calls
-        VITE_API_BASE_URL: ""
         PACKAGE_NAME: "com.studyquiz.ai"
+        # Optional: to enable in-APK Gemini AI calls against a hosted server, add VITE_API_BASE_URL with a non-empty https:// URL here or in Codemagic Environment Variables.
     cache:
       cache_paths:
         - ~/.npm

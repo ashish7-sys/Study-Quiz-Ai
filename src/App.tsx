@@ -60,6 +60,13 @@ import { StudyQuizLogoMark } from './components/MascotAndIcons';
 import { AiStudyChatView } from './components/AiStudyChatView';
 import { QuizPerformanceModal } from './components/QuizPerformanceModal';
 import { AuthWelcomeScreen } from './components/AuthWelcomeScreen';
+import { AppUpdateModal } from './components/AppUpdateModal';
+import { APP_VERSION_NAME } from './config/appVersion';
+import {
+  checkForAppUpdate,
+  getInstalledAppVersion,
+  type AppUpdateReleaseInfo,
+} from './services/appUpdater';
 
 const USER_NAME_STORAGE_KEY = 'studyvault_user_name';
 const USER_CLASS_STORAGE_KEY = 'studyvault_user_class';
@@ -171,6 +178,65 @@ export default function App() {
   const finderExtractedCountRef = useRef<number>(0);
   const processingNativeFrameIdsRef = useRef<Set<string>>(new Set());
   const isDark = settings.theme === 'dark';
+
+  // Real In-App Auto-Updater state (checks GitHub Releases & version.json automatically on app open)
+  const [installedVersionName, setInstalledVersionName] = useState<string>(APP_VERSION_NAME);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateReleaseInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingForUpdate, setCheckingForUpdate] = useState(false);
+  const [updateStatusMessage, setUpdateStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getInstalledAppVersion().then((info) => {
+      if (!cancelled) setInstalledVersionName(info.versionName);
+    });
+
+    // Silently check for updates ~2.2s after launch without blocking offline usage
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate()
+        .then((res) => {
+          if (cancelled) return;
+          setInstalledVersionName(res.installed.versionName);
+          if (res.updateAvailable && res.latest) {
+            setAvailableUpdate(res.latest);
+            setUpdateModalOpen(true);
+          }
+        })
+        .catch(() => {
+          // Silent on startup when offline
+        });
+    }, 2200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const handleManualCheckForUpdates = useCallback(async () => {
+    setCheckingForUpdate(true);
+    setUpdateStatusMessage(null);
+    try {
+      const res = await checkForAppUpdate();
+      setInstalledVersionName(res.installed.versionName);
+      if (res.offline) {
+        setUpdateStatusMessage(
+          'Could not reach update server right now. Check your internet connection and try again.'
+        );
+      } else if (res.updateAvailable && res.latest) {
+        setAvailableUpdate(res.latest);
+        setUpdateModalOpen(true);
+        setUpdateStatusMessage(`New version v${res.latest.versionName} is ready to install!`);
+      } else {
+        setUpdateStatusMessage(`You are on the latest version (v${res.installed.versionName}).`);
+      }
+    } catch {
+      setUpdateStatusMessage('Unable to check for updates right now. Please try again later.');
+    } finally {
+      setCheckingForUpdate(false);
+    }
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -2151,6 +2217,10 @@ export default function App() {
               onTestFloatingOrb={() => {
                 setOrbVisible(true);
               }}
+              appVersionName={installedVersionName}
+              checkingForUpdate={checkingForUpdate}
+              updateStatusMessage={updateStatusMessage}
+              onCheckForUpdates={handleManualCheckForUpdates}
             />
           ) : activeTab === 'quiz' && (ephemeralWeakQuiz || activeQuiz) ? (
             <QuizRunner
@@ -2294,6 +2364,14 @@ export default function App() {
           setStats(nextStats);
           setActiveQuizId(nextQuizzes[0]?.id ?? null);
         }}
+      />
+
+      {/* Real In-App Auto-Updater Modal (Downloads APK + launches Android Package Installer) */}
+      <AppUpdateModal
+        open={updateModalOpen}
+        currentVersionName={installedVersionName}
+        release={availableUpdate}
+        onClose={() => setUpdateModalOpen(false)}
       />
     </div>
   );

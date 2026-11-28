@@ -18,6 +18,7 @@ const javaFiles = [
   'MainActivity.java',
   'FloatingOverlayPlugin.java',
   'FloatingOverlayService.java',
+  'AppUpdaterPlugin.java',
 ];
 
 for (const fileName of javaFiles) {
@@ -41,6 +42,7 @@ const requiredPermissions = [
   'android.permission.SYSTEM_ALERT_WINDOW',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
+  'android.permission.REQUEST_INSTALL_PACKAGES',
 ];
 
 for (const perm of requiredPermissions) {
@@ -63,7 +65,25 @@ if (!xml.includes('FloatingOverlayService')) {
 }
 
 fs.writeFileSync(manifestPath, xml, 'utf8');
-console.log('Patched AndroidManifest.xml with overlay, MediaProjection foreground service, and permissions.');
+console.log('Patched AndroidManifest.xml with overlay, MediaProjection foreground service, and in-app update install permissions.');
+
+// Sync Android app versionCode & versionName from public/version.json so installed APK matches the manifest
+const versionJsonPath = path.join(rootDir, 'public', 'version.json');
+const appBuildGradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
+if (fs.existsSync(versionJsonPath) && fs.existsSync(appBuildGradlePath)) {
+  const versionMeta = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+  const targetVersionCode = Number(versionMeta.versionCode);
+  const targetVersionName = String(versionMeta.versionName || '').trim();
+  let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+  if (Number.isInteger(targetVersionCode) && targetVersionCode > 0) {
+    gradle = gradle.replace(/\bversionCode\s+\d+/, `versionCode ${targetVersionCode}`);
+  }
+  if (targetVersionName) {
+    gradle = gradle.replace(/\bversionName\s+"[^"]*"/, `versionName "${targetVersionName}"`);
+  }
+  fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
+  console.log(`Synced android/app/build.gradle -> versionName "${targetVersionName}", versionCode ${targetVersionCode}`);
+}
 
 const nativeResDir = path.join(nativeSourceDir, 'res');
 const androidResDir = path.join(androidAppMain, 'res');
@@ -82,4 +102,5 @@ if (fs.existsSync(nativeResDir)) {
   }
   console.log('Installed custom StudyQuiz AI app launcher icons & splash screens (logo.png) into android/app/src/main/res/.');
 }
+
 

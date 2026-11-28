@@ -51,6 +51,10 @@ interface SettingsViewProps {
   onRestoreBackupFile: (file: File) => Promise<void>;
   onOpenAdminVault: () => void;
   onTestFloatingOrb: () => void;
+  appVersionName: string;
+  checkingForUpdate: boolean;
+  updateStatusMessage: string | null;
+  onCheckForUpdates: () => Promise<void>;
 }
 
 export function SettingsView({
@@ -69,6 +73,10 @@ export function SettingsView({
   onRestoreBackupFile,
   onOpenAdminVault,
   onTestFloatingOrb,
+  appVersionName,
+  checkingForUpdate,
+  updateStatusMessage,
+  onCheckForUpdates,
 }: SettingsViewProps) {
   const [nameInput, setNameInput] = useState(stats?.userName ?? '');
   const [classInput, setClassInput] = useState(stats?.studentClass ?? 'Class 10');
@@ -1052,6 +1060,47 @@ export function SettingsView({
               {stats?.developerEmail ?? 'ashishkumar29032011@gmail.com'}
             </a>
           </p>
+        </section>
+
+        {/* 6.5 App Version & Auto-Updates */}
+        <section className="glass-card rounded-3xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-300">
+                <Download className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  App Version &amp; Auto-Updates
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-indigo-200/80">
+                  Installed version:{' '}
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                    v{appVersionName}
+                  </span>
+                  {' · '}Automatically checks for new releases when you open the app.
+                </p>
+                {updateStatusMessage && (
+                  <p className="mt-1.5 text-xs font-medium text-cyan-700 dark:text-cyan-300">
+                    {updateStatusMessage}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={checkingForUpdate}
+              onClick={() => void onCheckForUpdates()}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${checkingForUpdate ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{checkingForUpdate ? 'Checking...' : 'Check for Updates'}</span>
+            </button>
+          </div>
         </section>
 
         {/* 7. Bottom Button: Learn about StudyQuiz AI */}
