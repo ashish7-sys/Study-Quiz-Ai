@@ -1,0 +1,164 @@
+workflows:
+  studyquiz-android-signed-apk:
+    name: StudyQuiz AI — Signed Android APK
+    max_build_duration: 45
+    instance_type: linux_x2
+    environment:
+      node: 22.14.0
+      java: 21
+      vars:
+        # Optional: override with your hosted StudyQuiz AI backend URL in Codemagic UI
+        VITE_API_BASE_URL: "https://ais-pre-t2ddydp2sfh2gcp5a6gs64-129876694118.asia-southeast1.run.app"
+        PACKAGE_NAME: "com.studyquiz.ai"
+    cache:
+      cache_paths:
+        - ~/.npm
+        - ~/.gradle/caches
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+    scripts:
+      - name: Install Node dependencies & build production web bundle
+        script: |
+          set -euo pipefail
+          if [ -f "package-lock.json" ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+          npm run build
+
+      - name: Initialize & sync Capacitor Android project
+        script: |
+          set -euo pipefail
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          node -e '
+            const fs = require("fs");
+            const file = process.argv[1];
+            let xml = fs.readFileSync(file, "utf8");
+            const perms = [
+              "android.permission.INTERNET",
+              "android.permission.CAMERA",
+              "android.permission.POST_NOTIFICATIONS"
+            ];
+            for (const p of perms) {
+              if (!xml.includes(p)) {
+                xml = xml.replace("<application", `    <uses-permission android:name="${p}" />\n\n    <application`);
+              }
+            }
+            fs.writeFileSync(file, xml, "utf8");
+          ' "$MANIFEST"
+
+      - name: Build Android Release APK via Gradle
+        script: |
+          set -euo pipefail
+          cd android
+          chmod +x gradlew
+          ./gradlew clean assembleRelease --no-daemon
+
+      - name: Verify APK signature (and sign automatically if unsigned)
+        script: |
+          set -euo pipefail
+
+          WORK_DIR="${CM_BUILD_DIR:-$(pwd)}"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/share/android-sdk}}"
+          BUILD_TOOLS_DIR="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+
+          if [ ! -x "$APKSIGNER" ] || [ ! -x "$ZIPALIGN" ]; then
+            echo "ERROR: Android build-tools (apksigner/zipalign) not found under $SDK_ROOT"
+            exit 1
+          fi
+
+          RELEASE_DIR="android/app/build/outputs/apk/release"
+          RAW_APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+            echo "ERROR: No release APK produced in $RELEASE_DIR"
+            exit 1
+          fi
+
+          FINAL_APK="$RELEASE_DIR/StudyQuiz-AI-signed.apk"
+
+          echo "Checking whether $RAW_APK is already signed..."
+          if "$APKSIGNER" verify --verbose "$RAW_APK" >/dev/null 2>&1; then
+            echo "APK is already validly signed."
+            cp -f "$RAW_APK" "$FINAL_APK"
+          else
+            echo "APK is unsigned — preparing release signing keystore..."
+            KEYSTORE_FILE=""
+            KS_PASS=""
+            KEY_ALIAS=""
+            KEY_PASS=""
+
+            if [ -n "${CM_KEYSTORE_PATH:-}" ] && [ -f "${CM_KEYSTORE_PATH:-}" ]; then
+              echo "Using Codemagic uploaded keystore at CM_KEYSTORE_PATH."
+              KEYSTORE_FILE="$CM_KEYSTORE_PATH"
+              KS_PASS="${CM_KEYSTORE_PASSWORD:?CM_KEYSTORE_PASSWORD is required when CM_KEYSTORE_PATH is set}"
+              KEY_ALIAS="${CM_KEY_ALIAS:?CM_KEY_ALIAS is required when CM_KEYSTORE_PATH is set}"
+              KEY_PASS="${CM_KEY_PASSWORD:-$KS_PASS}"
+            elif [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+              echo "Decoding keystore from ANDROID_KEYSTORE_BASE64 secret."
+              KEYSTORE_FILE="$WORK_DIR/release-keystore.jks"
+              echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+              KS_PASS="${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD is required}"
+              KEY_ALIAS="${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS is required}"
+              KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+            else
+              echo "No Codemagic keystore configured yet — generating ephemeral PKCS12 release keystore for APK signing."
+              KEYSTORE_FILE="$WORK_DIR/studyquiz-release.keystore"
+              KS_PASS="$(openssl rand -hex 16)"
+              KEY_ALIAS="studyquiz_release"
+              KEY_PASS="$KS_PASS"
+              keytool -genkeypair -v \
+                -storetype PKCS12 \
+                -keystore "$KEYSTORE_FILE" \
+                -storepass "$KS_PASS" \
+                -alias "$KEY_ALIAS" \
+                -keypass "$KEY_PASS" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=StudyQuiz AI, OU=Mobile, O=StudyQuiz, L=India, ST=India, C=IN"
+            fi
+
+            ALIGNED_APK="$RELEASE_DIR/app-release-aligned.apk"
+            echo "Running zipalign..."
+            "$ZIPALIGN" -f -v -p 4 "$RAW_APK" "$ALIGNED_APK" >/dev/null
+
+            echo "Signing APK with v1, v2, and v3 signature schemes..."
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_FILE" \
+              --ks-pass "pass:$KS_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:$KEY_PASS" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$FINAL_APK" \
+              "$ALIGNED_APK"
+
+            rm -f "$ALIGNED_APK"
+          fi
+
+          echo "Verifying final signed APK certificate and signature integrity..."
+          "$APKSIGNER" verify --verbose --print-certs "$FINAL_APK"
+          ls -lh "$FINAL_APK"
+    artifacts:
+      - android/app/build/outputs/apk/release/StudyQuiz-AI-signed.apk
+    publishing:
+      email:
+        recipients:
+          - ashishkumar29032011@gmail.com
+        notify:
+          success: true
+          failure: true

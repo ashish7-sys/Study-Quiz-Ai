@@ -1,0 +1,381 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0 / Global Safety Net: Default-deny catch-all first
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Reusable Hardened Global Primitives
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'ashishkumar29032011@gmail.com'
+      );
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Synchronized verbatim with firebase-blueprint.json)
+    // =========================================================================
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'userName',
+          'studentClass',
+          'streakDays',
+          'lastStudyDate',
+          'theme',
+          'autoShareQuizzes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'userName',
+          'studentClass',
+          'streakDays',
+          'lastStudyDate',
+          'theme',
+          'autoShareQuizzes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 60
+        && data.studentClass is string && data.studentClass.size() >= 1 && data.studentClass.size() <= 60
+        && data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 10000
+        && data.lastStudyDate is string && data.lastStudyDate.size() <= 32
+        && data.theme is string && (data.theme == 'dark' || data.theme == 'light')
+        && data.autoShareQuizzes is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserQuiz(data, userId, quizId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'language',
+          'pinned',
+          'captureCount',
+          'authorName',
+          'isShared',
+          'sharedAt',
+          'contentFingerprint',
+          'sourceSummary',
+          'bestScorePercent',
+          'questions',
+          'attemptHistory',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'language',
+          'pinned',
+          'captureCount',
+          'authorName',
+          'isShared',
+          'sharedAt',
+          'contentFingerprint',
+          'sourceSummary',
+          'bestScorePercent',
+          'questions',
+          'attemptHistory',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == quizId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 40
+        && data.pinned is bool
+        && data.captureCount is number && data.captureCount >= 0 && data.captureCount <= 5000
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.isShared is bool
+        && data.sharedAt is string && data.sharedAt.size() <= 64
+        && data.contentFingerprint is string
+        && data.contentFingerprint.size() <= 64
+        && data.contentFingerprint.matches('^[a-zA-Z0-9_\\-]*$')
+        && data.sourceSummary is string && data.sourceSummary.size() >= 1 && data.sourceSummary.size() <= 120
+        && data.bestScorePercent is number && data.bestScorePercent >= -1 && data.bestScorePercent <= 100
+        && data.questions is list
+        && data.questions.size() <= 220
+        && (data.questions.size() == 0 || data.questions[0] is map)
+        && data.attemptHistory is list
+        && data.attemptHistory.size() <= 50
+        && (data.attemptHistory.size() == 0 || data.attemptHistory[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedQuiz(data, fingerprintId) {
+      return data.keys().hasAll([
+          'id',
+          'sourceQuizId',
+          'authorId',
+          'authorName',
+          'studentClass',
+          'title',
+          'subject',
+          'language',
+          'contentFingerprint',
+          'sourceSummary',
+          'visibility',
+          'questionCount',
+          'questions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'sourceQuizId',
+          'authorId',
+          'authorName',
+          'studentClass',
+          'title',
+          'subject',
+          'language',
+          'contentFingerprint',
+          'sourceSummary',
+          'visibility',
+          'questionCount',
+          'questions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == fingerprintId && isValidId(data.id)
+        && data.sourceQuizId is string && isValidId(data.sourceQuizId)
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.studentClass is string && data.studentClass.size() >= 1 && data.studentClass.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 40
+        && data.contentFingerprint is string
+        && data.contentFingerprint.size() >= 8
+        && data.contentFingerprint.size() <= 64
+        && data.contentFingerprint.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sourceSummary is string && data.sourceSummary.size() >= 1 && data.sourceSummary.size() <= 120
+        && data.visibility is string && data.visibility == 'public'
+        && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 220
+        && data.questions is list
+        && data.questions.size() >= 1
+        && data.questions.size() <= 220
+        && data.questions[0] is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /users/{userId} — Private Student Profile (PII Isolated)
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'userName',
+              'studentClass',
+              'streakDays',
+              'lastStudyDate',
+              'theme',
+              'autoShareQuizzes',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // =======================================================================
+      // Collection 2: /users/{userId}/quizzes/{quizId} — Personal My Quizzes
+      // =======================================================================
+
+      match /quizzes/{quizId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(quizId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isSignedIn()
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(quizId)
+          && isOwner(userId)
+          && isValidUserQuiz(incoming(), userId, quizId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(quizId)
+          && isValidUserQuiz(incoming(), userId, quizId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            isAdmin() ||
+            // Action 1: Update quiz metadata (title, subject, pinned, share state)
+            (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title',
+                'subject',
+                'pinned',
+                'isShared',
+                'sharedAt',
+                'authorName',
+                'updatedAt'
+              ])
+            ) ||
+            // Action 2: Append AI questions or record attempt / Weak Bank mastery progress
+            (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title',
+                'subject',
+                'language',
+                'captureCount',
+                'isShared',
+                'sharedAt',
+                'contentFingerprint',
+                'bestScorePercent',
+                'questions',
+                'attemptHistory',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(quizId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+
+    // =========================================================================
+    // Collection 3: /sharedQuizzes/{fingerprintId} — Multi-User Others' Quizzes
+    // Deduplicated by fingerprint ID, zero PII, public read to signed-in users
+    // =========================================================================
+
+    match /sharedQuizzes/{fingerprintId} {
+      allow get: if isSignedIn()
+        && isValidId(fingerprintId)
+        && (resource == null || existing().visibility == 'public' || existing().authorId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isVerified()
+        && isValidId(fingerprintId)
+        && isValidSharedQuiz(incoming(), fingerprintId)
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerified()
+        && isValidId(fingerprintId)
+        && isValidSharedQuiz(incoming(), fingerprintId)
+        && incoming().id == existing().id
+        && incoming().sourceQuizId == existing().sourceQuizId
+        && incoming().authorId == existing().authorId
+        && incoming().contentFingerprint == existing().contentFingerprint
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'subject',
+              'authorName',
+              'studentClass',
+              'questionCount',
+              'questions',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified()
+        && isValidId(fingerprintId)
+        && (existing().authorId == request.auth.uid || isAdmin());
+    }
+
+    // =========================================================================
+    // Collection 4: /admins/{adminId} — Trusted Server-Managed Admin Registry
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}

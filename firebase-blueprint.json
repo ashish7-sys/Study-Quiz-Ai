@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private student profile, class level, study streak, and sync preferences owned by a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Student display name."
+        },
+        "studentClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Student class, board, or exam goal (e.g., Class 10, JEE Advance)."
+        },
+        "streakDays": {
+          "type": "number",
+          "description": "Consecutive study days."
+        },
+        "lastStudyDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "ISO date string (YYYY-MM-DD) of the last study session."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"],
+          "description": "Preferred UI color theme."
+        },
+        "autoShareQuizzes": {
+          "type": "boolean",
+          "description": "Whether newly AI-generated quizzes are automatically published once to Others' Quizzes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the student profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "userName",
+        "studentClass",
+        "streakDays",
+        "lastStudyDate",
+        "theme",
+        "autoShareQuizzes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserQuiz": {
+      "title": "UserQuiz",
+      "description": "An AI-generated personal quiz stored in a student's My Quizzes subcollection, including per-question Weak Bank mastery state and attempt history.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Quiz identifier matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the quiz owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Quiz title."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Subject name."
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Quiz language code or auto."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the quiz is pinned in My Quizzes."
+        },
+        "captureCount": {
+          "type": "number",
+          "description": "Number of AI captures or batches added to this quiz."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the creator."
+        },
+        "isShared": {
+          "type": "boolean",
+          "description": "Whether this quiz has been shared once to Others' Quizzes."
+        },
+        "sharedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp when shared, or empty string when private."
+        },
+        "contentFingerprint": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Deterministic SHA-256 prefix hash of quiz questions for deduplication."
+        },
+        "sourceSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "AI source label (Camera Study, Photo Upload, AI Chat, Screen Study, etc.)."
+        },
+        "bestScorePercent": {
+          "type": "number",
+          "description": "Best score percentage (0-100), or -1 if unattempted."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Bounded list (max 220) of QuizQuestion maps."
+        },
+        "attemptHistory": {
+          "type": "array",
+          "description": "Bounded list (max 50) of QuizAttemptSummary maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the quiz was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the quiz was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subject",
+        "language",
+        "pinned",
+        "captureCount",
+        "authorName",
+        "isShared",
+        "sharedAt",
+        "contentFingerprint",
+        "sourceSummary",
+        "bestScorePercent",
+        "questions",
+        "attemptHistory",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedQuiz": {
+      "title": "SharedQuiz",
+      "description": "A deduplicated, publicly readable community quiz in Others' Quizzes keyed by content fingerprint so identical quizzes are published only once. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Fingerprint document ID (e.g., fp_<hash>)."
+        },
+        "sourceQuizId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Original creator quiz ID."
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the publisher."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Public display name of the publisher (no email/PII)."
+        },
+        "studentClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Class/board tag for the shared quiz."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Quiz title."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Quiz subject."
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Quiz language."
+        },
+        "contentFingerprint": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Canonical fingerprint guaranteeing single-share uniqueness."
+        },
+        "sourceSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "AI source summary."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Visibility flag enforced in list queries."
+        },
+        "questionCount": {
+          "type": "number",
+          "description": "Total number of questions in the shared quiz."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Sanitized list (1..220) of shared MCQ maps without private attempt stats."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "id",
+        "sourceQuizId",
+        "authorId",
+        "authorName",
+        "studentClass",
+        "title",
+        "subject",
+        "language",
+        "contentFingerprint",
+        "sourceSummary",
+        "visibility",
+        "questionCount",
+        "questions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed admin registry document (read-only to owner/admin, never client-writable).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private student profile, class level, streak, and sync settings."
+    },
+    "/users/{userId}/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/UserQuiz" },
+      "description": "Personal AI-generated quizzes (My Quizzes) with Weak Bank mastery state and attempt history."
+    },
+    "/sharedQuizzes/{fingerprintId}": {
+      "schema": { "$ref": "#/entities/SharedQuiz" },
+      "description": "Public multi-user Others' Quizzes hub deduplicated by content fingerprint ID."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin UID registry for role checks."
+    }
+  }
+}

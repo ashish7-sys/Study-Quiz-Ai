@@ -1,0 +1,6 @@
+{
+  "name": "StudyVault",
+  "description": "AI-powered study companion that captures questions from videos, screen lectures, and photos in the background and organizes them into interactive quiz files.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
