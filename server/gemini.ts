@@ -886,32 +886,98 @@ export async function extractQuestionsWithGemini(
 
   // Fast single-batch path for <= 20 questions
   if (targetCount <= QUIZ_EXTRACTION_BATCH_SIZE) {
-    const single = await extractSingleQuestionBatch(input, targetCount, existingQuestions);
-    let validQuestions = deduplicateQuestions(
-      existingQuestions.map((q) => ({ question: q })),
-      single.questions
-    );
+    const useLiveSideHelper =
+      input.sourceType === 'screen' && Array.isArray(input.images) && input.images.length > 0;
 
-    // Optional Pool D semantic duplicate check for small capture batches appended to an existing quiz
-    let semanticDuplicatesRemoved = 0;
+    let primaryMeta: ExtractionResult;
+    let mainQuestions: IncomingQuestionDraft[] = [];
+    let liveSideQuestions: IncomingQuestionDraft[] = [];
+    let liveModelLabel: string | null = null;
+
+    if (useLiveSideHelper) {
+      const [mainOutcome, liveOutcome] = await Promise.allSettled([
+        extractSingleQuestionBatch(input, targetCount, existingQuestions),
+        runLiveApiSlideSideHelper(input, existingQuestions),
+      ]);
+
+      if (mainOutcome.status === 'fulfilled') {
+        primaryMeta = mainOutcome.value;
+        mainQuestions = mainOutcome.value.questions;
+        if (liveOutcome.status === 'fulfilled' && liveOutcome.value.questions.length > 0) {
+          liveSideQuestions = liveOutcome.value.questions;
+          liveModelLabel = liveOutcome.value.modelLabel;
+        }
+      } else if (liveOutcome.status === 'fulfilled' && liveOutcome.value.questions.length > 0) {
+        // Main pool temporarily failed/rate-limited; Unlimited Live API side helper rescues the slide!
+        primaryMeta = liveOutcome.value;
+        mainQuestions = liveOutcome.value.questions;
+      } else {
+        throw mainOutcome.reason instanceof Error
+          ? mainOutcome.reason
+          : new Error('Failed to extract questions from screen slide.');
+      }
+    } else {
+      primaryMeta = await extractSingleQuestionBatch(input, targetCount, existingQuestions);
+      mainQuestions = primaryMeta.questions;
+    }
+
+    // Step 1: Lexical deduplication across existing quiz questions, Main Pool A, and Live API Side-Helper
+    const dedupedMain = deduplicateQuestions(
+      existingQuestions.map((q) => ({ question: q })),
+      mainQuestions
+    );
+    let dedupedLiveExtras =
+      liveSideQuestions.length > 0
+        ? deduplicateQuestions(
+            [
+              ...existingQuestions.map((q) => ({ question: q })),
+              ...dedupedMain.map((q) => ({ question: q.question })),
+            ],
+            liveSideQuestions
+          )
+        : [];
+
+    let semanticDuplicatesRemoved =
+      mainQuestions.length + liveSideQuestions.length - (dedupedMain.length + dedupedLiveExtras.length);
+
+    // Step 2: Pool D semantic embedding deduplication (between Main & Live side-helper, and vs existing quiz)
+    if (dedupedLiveExtras.length > 0 && dedupedMain.length > 0) {
+      try {
+        const crossDedup = await filterSemanticDuplicatesWithEmbeddings(
+          dedupedMain.map((q) => q.question),
+          dedupedLiveExtras
+        );
+        semanticDuplicatesRemoved += dedupedLiveExtras.length - crossDedup.filtered.length;
+        dedupedLiveExtras = crossDedup.filtered;
+      } catch {
+        // Keep lexical dedup result cleanly
+      }
+    }
+
+    let validQuestions = [...dedupedMain, ...dedupedLiveExtras];
     if (existingQuestions.length > 0 && validQuestions.length > 0 && validQuestions.length <= 20) {
       try {
         const dedup = await filterSemanticDuplicatesWithEmbeddings(
           existingQuestions,
           validQuestions
         );
-        semanticDuplicatesRemoved = validQuestions.length - dedup.filtered.length;
+        semanticDuplicatesRemoved += validQuestions.length - dedup.filtered.length;
         validQuestions = dedup.filtered;
       } catch {
-        // Fall back silently to local deduplication
+        // Fall back silently to lexical deduplication
       }
     }
 
+    const usedLiveAssist = dedupedLiveExtras.length > 0 && Boolean(liveModelLabel);
+
     return {
-      ...single,
+      ...primaryMeta,
       questions: validQuestions,
-      summary: single.summary || `Extracted ${validQuestions.length} study questions.`,
-      semanticDuplicatesRemoved,
+      modelLabel: usedLiveAssist
+        ? `${primaryMeta.modelLabel} + ${liveModelLabel}`
+        : primaryMeta.modelLabel,
+      summary: primaryMeta.summary || `Extracted ${validQuestions.length} study questions.`,
+      semanticDuplicatesRemoved: Math.max(0, semanticDuplicatesRemoved),
     };
   }
 
@@ -1128,6 +1194,248 @@ async function runLiveApiTextQuery(
         finish(connErr instanceof Error ? connErr : new Error(String(connErr)));
       });
   });
+}
+
+const LIVE_SLIDE_SIDE_TIMEOUT_MS = 12_000;
+
+/**
+ * Sends a single 5-second captured study slide to an Unlimited-RPD Live API model (Pool C)
+ * using the canonical sendRealtimeInput({ video }) + sendRealtimeInput({ text }) pattern.
+ * Acts purely as a side helper alongside Main Pool A so extra missed MCQs are caught & deduplicated.
+ */
+async function runLiveApiSlideVisionQuery(
+  ai: GoogleGenAI,
+  spec: RegisteredModelSpec,
+  systemInstruction: string,
+  userPrompt: string,
+  slideImage: { mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; data: string }
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    let settled = false;
+    let sessionRef: { close?: () => void } | null = null;
+    const textChunks: string[] = [];
+    const transcriptChunks: string[] = [];
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      try {
+        sessionRef?.close?.();
+      } catch {
+        // Ignore close errors
+      }
+      if (err) {
+        reject(err);
+        return;
+      }
+      const combined = (textChunks.join('') || transcriptChunks.join('')).trim();
+      if (!combined) {
+        reject(new Error(`${spec.id} Live side helper completed without text output.`));
+        return;
+      }
+      resolve(combined);
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      const partial = (textChunks.join('') || transcriptChunks.join('')).trim();
+      if (partial.includes('{') && partial.includes('}')) {
+        finish();
+      } else {
+        finish(new Error(`${spec.id} Live side helper timed out after 12s`));
+      }
+    }, LIVE_SLIDE_SIDE_TIMEOUT_MS);
+
+    const liveConfig: Record<string, unknown> = {
+      responseModalities: [Modality.AUDIO],
+      outputAudioTranscription: {},
+      systemInstruction,
+    };
+
+    ai.live
+      .connect({
+        model: spec.id,
+        config: liveConfig,
+        callbacks: {
+          onmessage: (message: LiveServerMessage) => {
+            const sc = message.serverContent;
+            if (sc?.outputTranscription?.text) {
+              transcriptChunks.push(sc.outputTranscription.text);
+            }
+            for (const part of sc?.modelTurn?.parts ?? []) {
+              if (typeof part.text === 'string' && part.text) {
+                textChunks.push(part.text);
+              }
+            }
+            if (sc?.turnComplete) {
+              finish();
+            }
+          },
+          onerror: (evt: unknown) => {
+            const msg =
+              evt && typeof evt === 'object' && 'message' in evt
+                ? String((evt as { message?: unknown }).message)
+                : 'Live WebSocket error';
+            finish(new Error(`${spec.id}: ${msg}`));
+          },
+          onclose: () => {
+            if (!settled) {
+              const partial = (textChunks.join('') || transcriptChunks.join('')).trim();
+              if (partial.includes('{') && partial.includes('}')) {
+                finish();
+              } else {
+                finish(new Error(`${spec.id} Live side helper closed early.`));
+              }
+            }
+          },
+        },
+      })
+      .then((session) => {
+        if (settled) {
+          try {
+            session.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        sessionRef = session;
+        try {
+          session.sendRealtimeInput({
+            video: {
+              data: slideImage.data,
+              mimeType: slideImage.mimeType || 'image/jpeg',
+            },
+          });
+          session.sendRealtimeInput({ text: userPrompt });
+        } catch (sendErr) {
+          finish(sendErr instanceof Error ? sendErr : new Error(String(sendErr)));
+        }
+      })
+      .catch((connErr) => {
+        finish(connErr instanceof Error ? connErr : new Error(String(connErr)));
+      });
+  });
+}
+
+async function runLiveApiSlideSideHelper(
+  input: ExtractionRequestPayload,
+  avoidQuestions: string[]
+): Promise<ExtractionResult> {
+  const slideImage = input.images?.[0];
+  if (!slideImage?.data) {
+    throw new Error('No slide image provided for Live API side helper.');
+  }
+
+  const ai = getGeminiClient();
+  const avoidSnippet =
+    avoidQuestions.length > 0
+      ? `\nDo NOT repeat these existing questions:\n${avoidQuestions
+          .slice(-15)
+          .map((q, i) => `${i + 1}. ${q.slice(0, 120)}`)
+          .join('\n')}`
+      : '';
+
+  const systemInstruction =
+    'You are StudyQuiz AI Side-Helper. Inspect the study slide image and output ONLY a compact valid JSON object with 1 to 2 distinct exam-ready MCQs visible on the slide. Match the slide language (Hindi Devanagari for Hindi slides, English for English slides). If no clear educational content is visible, return {"questions":[]}.';
+
+  const userPrompt = [
+    `Subject hint: ${input.subject || 'General'}`,
+    input.studentClass ? `Student class: ${input.studentClass}` : '',
+    avoidSnippet,
+    'Return ONLY raw JSON: {"suggestedTitle":"...","detectedSubject":"...","questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"...","hint":"...","importance":"high","conceptTag":"..."}]}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const routed = await runAcrossPools<string>([
+    {
+      pool: 'live_unlimited',
+      execute: async (spec) =>
+        runLiveApiSlideVisionQuery(ai, spec, systemInstruction, userPrompt, slideImage),
+    },
+  ]);
+
+  let parsed: {
+    suggestedTitle?: string;
+    detectedSubject?: string;
+    questions?: Array<{
+      question?: string;
+      options?: string[];
+      correctIndex?: number;
+      explanation?: string;
+      hint?: string;
+      importance?: string;
+      conceptTag?: string;
+    }>;
+  } = {};
+
+  try {
+    parsed = JSON.parse(extractJsonObject(routed.result));
+  } catch {
+    return {
+      suggestedTitle: input.topicHint || 'Live Screen Study',
+      detectedSubject: input.subject || 'General',
+      detectedLanguage: 'auto',
+      summary: 'Live API side helper returned no structured JSON.',
+      questions: [],
+      modelUsed: routed.modelUsed,
+      modelLabel: routed.modelLabel,
+      poolUsed: routed.poolUsed,
+      semanticDuplicatesRemoved: 0,
+    };
+  }
+
+  const labelFallback = input.sourceLabel || slideImage.label || 'Live Side-Helper Scan';
+  const questions: IncomingQuestionDraft[] = (parsed.questions ?? [])
+    .filter(
+      (q) =>
+        typeof q.question === 'string' &&
+        q.question.trim().length >= 8 &&
+        Array.isArray(q.options) &&
+        q.options.length >= 4
+    )
+    .slice(0, 3)
+    .map((q) => {
+      const formattedOptions: [string, string, string, string] = [
+        formatMathAndChemistry(String(q.options![0] ?? '').trim()),
+        formatMathAndChemistry(String(q.options![1] ?? '').trim()),
+        formatMathAndChemistry(String(q.options![2] ?? '').trim()),
+        formatMathAndChemistry(String(q.options![3] ?? '').trim()),
+      ];
+      const safeCorrectIdx = Math.min(3, Math.max(0, Number(q.correctIndex ?? 0)));
+      const formattedQuestion = formatMathAndChemistry(String(q.question).trim());
+      return {
+        question: formattedQuestion,
+        options: formattedOptions,
+        correctIndex: safeCorrectIdx,
+        explanation: formatMathAndChemistry(
+          String(q.explanation ?? '').trim() ||
+            'Review the highlighted concept from your study slide.'
+        ),
+        hint: formatMathAndChemistry(
+          String(q.hint ?? '').trim() || 'Eliminate the clearly inconsistent options first.'
+        ),
+        importance: q.importance === 'high' ? 'high' : 'medium',
+        conceptTag: String(q.conceptTag ?? input.subject ?? 'Core Concept').trim(),
+        sourceLabel: `${labelFallback} · Live Assist`,
+        sourceType: input.sourceType,
+        flashcardFront: formattedQuestion,
+        flashcardBack: formattedOptions[safeCorrectIdx],
+      };
+    });
+
+  return {
+    suggestedTitle: String(parsed.suggestedTitle ?? input.topicHint ?? 'Live Screen Study').trim(),
+    detectedSubject: String(parsed.detectedSubject ?? input.subject ?? 'General').trim(),
+    detectedLanguage: 'auto',
+    summary: `Live API side helper extracted ${questions.length} study question${questions.length === 1 ? '' : 's'}.`,
+    questions,
+    modelUsed: routed.modelUsed,
+    modelLabel: routed.modelLabel,
+    poolUsed: routed.poolUsed,
+    semanticDuplicatesRemoved: 0,
+  };
 }
 
 export interface FullExplainRequestPayload {

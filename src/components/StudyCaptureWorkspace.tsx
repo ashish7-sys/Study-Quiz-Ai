@@ -91,6 +91,7 @@ interface StudyCaptureWorkspaceProps {
   }) => Promise<void>;
   onGoToQuiz: () => void;
   onDeleteQuestion: (questionId: string) => Promise<void>;
+  onOpenServerSettings?: () => void;
 }
 
 export function StudyCaptureWorkspace({
@@ -113,6 +114,7 @@ export function StudyCaptureWorkspace({
   onEnqueueExtraction,
   onGoToQuiz,
   onDeleteQuestion,
+  onOpenServerSettings,
 }: StudyCaptureWorkspaceProps) {
   const [title, setTitle] = useState(activeQuiz?.title ?? '');
   const [subject, setSubject] = useState(activeQuiz?.subject ?? 'General');
@@ -584,10 +586,12 @@ export function StudyCaptureWorkspace({
       {(localError || captureError) && (
         <div
           role="alert"
-          className="mb-5 flex items-start gap-2.5 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-200"
+          className="mb-5 flex flex-col gap-2.5 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-200"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{localError || captureError}</span>
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{localError || captureError}</span>
+          </div>
         </div>
       )}
 

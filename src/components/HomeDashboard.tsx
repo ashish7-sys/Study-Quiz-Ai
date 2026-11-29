@@ -235,19 +235,19 @@ export function HomeDashboard({
                     key={item.id}
                     type="button"
                     onClick={item.onClick}
-                    className="glass-card group flex min-h-[116px] flex-col items-center justify-between rounded-2xl px-1.5 py-3 text-center transition-all duration-150 hover:-translate-y-0.5 hover:border-purple-400/60 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-purple-500 sm:min-h-[132px] sm:px-3 sm:py-4"
+                    className="glass-card group flex min-h-[116px] min-w-0 flex-col items-center justify-between overflow-hidden rounded-2xl px-1.5 py-3 text-center transition-all duration-150 hover:-translate-y-0.5 hover:border-purple-400/60 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-purple-500 sm:min-h-[132px] sm:px-3 sm:py-4"
                   >
                     <span
-                      className={`flex h-10 w-10 items-center justify-center rounded-xl border bg-gradient-to-br transition-transform group-hover:scale-105 sm:h-12 sm:w-12 ${item.iconBg}`}
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border bg-gradient-to-br transition-transform group-hover:scale-105 sm:h-12 sm:w-12 ${item.iconBg}`}
                     >
                       <Icon className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden="true" />
                     </span>
 
-                    <span className="mt-2 line-clamp-2 text-[11px] font-semibold leading-tight text-slate-900 dark:text-white sm:text-xs">
+                    <span className="mt-2 line-clamp-2 w-full text-[11px] font-semibold leading-tight text-slate-900 dark:text-white sm:text-xs">
                       {item.title}
                     </span>
 
-                    <span className="mt-1 inline-flex items-center justify-center gap-1 text-[10px] font-medium text-slate-500 dark:text-indigo-200/75 sm:text-[11px]">
+                    <span className="mt-1 inline-flex max-w-full min-w-0 items-center justify-center gap-1 text-[9.5px] font-medium text-slate-500 dark:text-indigo-200/75 sm:text-[11px]">
                       {item.dotColor && (
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.dotColor}`}

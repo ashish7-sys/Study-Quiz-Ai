@@ -9,6 +9,7 @@ import {
   compareSemver,
   isRemoteVersionNewer,
 } from '../config/appVersion';
+import { setDiscoveredApiBaseUrl } from './api';
 
 export interface InstalledAppVersion {
   versionName: string;
@@ -136,6 +137,7 @@ interface RemoteVersionManifestPayload {
   versionCode?: number;
   apkUrl?: string;
   releasePageUrl?: string;
+  apiBaseUrl?: string;
   publishedAt?: string;
   forceUpdate?: boolean;
   releaseNotes?: string[] | string;
@@ -262,6 +264,10 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
     fetchJsonWithTimeout<GitHubLatestReleasePayload>(GITHUB_LATEST_RELEASE_API_URL, 8000),
     fetchJsonWithTimeout<RemoteVersionManifestPayload>(`${REMOTE_VERSION_MANIFEST_URL}?${cacheBust}`, 8000),
   ]);
+
+  if (manifestRes && typeof manifestRes.apiBaseUrl === 'string' && manifestRes.apiBaseUrl.trim()) {
+    setDiscoveredApiBaseUrl(manifestRes.apiBaseUrl);
+  }
 
   const ghCandidate = parseGitHubRelease(ghRes);
   const manifestCandidate = parseVersionManifest(manifestRes);

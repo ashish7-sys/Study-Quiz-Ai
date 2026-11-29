@@ -95,7 +95,7 @@ public class FloatingOverlayService extends Service {
     private static final String CHANNEL_ID = "studyquiz_floating_capture_v1";
     private static final int NOTIFICATION_ID = 49021;
     private static final String PENDING_DIR_NAME = "sq_captured_frames";
-    private static final int MAX_PENDING_FRAMES = 25;
+    private static final int MAX_PENDING_FRAMES = 8;
 
     public interface ServiceEventListener {
         void onFrameCaptured(
@@ -171,7 +171,7 @@ public class FloatingOverlayService extends Service {
     private int captureHeight = 1280;
     private int screenDensityDpi = DisplayMetrics.DENSITY_DEFAULT;
 
-    private int intervalSec = 6;
+    private int intervalSec = 5;
     private int idleTimeoutSec = 5;
     private float idleOpacity = 0.10f;
     private boolean autoDetectChangesOnly = true;
@@ -307,7 +307,7 @@ public class FloatingOverlayService extends Service {
             return START_NOT_STICKY;
         }
 
-        intervalSec = Math.max(5, intent.getIntExtra(EXTRA_INTERVAL_SEC, 6));
+        intervalSec = Math.max(5, intent.getIntExtra(EXTRA_INTERVAL_SEC, 5));
         idleTimeoutSec = Math.max(2, intent.getIntExtra(EXTRA_IDLE_TIMEOUT_SEC, 5));
         idleOpacity = Math.max(0.10f, Math.min(0.85f, intent.getFloatExtra(EXTRA_IDLE_OPACITY, 0.10f)));
         autoDetectChangesOnly = intent.getBooleanExtra(EXTRA_AUTO_DETECT_CHANGES, true);
@@ -819,7 +819,7 @@ public class FloatingOverlayService extends Service {
                 byte[] signature = computeLumaSignature(frameBitmap);
                 if (autoDetectChangesOnly && lastSentSignature != null) {
                     double diff = computeSignatureDifference(lastSentSignature, signature);
-                    if (diff < 0.065) {
+                    if (diff < 0.045) {
                         sSkippedCount += 1;
                         mainHandler.post(() -> notifyState("frame_unchanged"));
                         return;

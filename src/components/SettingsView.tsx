@@ -32,7 +32,12 @@ import type {
   ModelPoolId,
   StudyProfileStats,
 } from '../types';
-import { api, getActiveApiBaseUrl, setCustomApiBaseUrl } from '../services/api';
+import {
+  api,
+  getActiveApiBaseUrl,
+  testApiServerConnection,
+} from '../services/api';
+import { DEFAULT_PRODUCTION_API_URL } from '../config/appVersion';
 import { LearnAboutModal } from './LearnAboutModal';
 
 interface SettingsViewProps {
@@ -78,14 +83,29 @@ export function SettingsView({
   updateStatusMessage,
   onCheckForUpdates,
 }: SettingsViewProps) {
-  const [nameInput, setNameInput] = useState(stats?.userName ?? '');
-  const [classInput, setClassInput] = useState(stats?.studentClass ?? 'Class 10');
+  const [nameInput, setNameInput] = useState(
+    () => stats?.userName?.trim() || cloudUser?.displayName?.trim() || 'Student'
+  );
+  const [classInput, setClassInput] = useState(
+    () => stats?.studentClass?.trim() || 'Class 10 (Board Exam)'
+  );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savingName, setSavingName] = useState(false);
   const [confirmResetProfile, setConfirmResetProfile] = useState(false);
   const [showLearnModal, setShowLearnModal] = useState(false);
+  const [showAdvancedAddModel, setShowAdvancedAddModel] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Sync profile inputs whenever stats load or change
+  useEffect(() => {
+    if (stats?.userName?.trim()) {
+      setNameInput(stats.userName.trim());
+    }
+    if (stats?.studentClass?.trim()) {
+      setClassInput(stats.studentClass.trim());
+    }
+  }, [stats?.userName, stats?.studentClass]);
 
   // Extensible Multi-Model AI Router state
   const [pools, setPools] = useState<AiPoolRuntimeInfo[]>([]);
@@ -98,10 +118,12 @@ export function SettingsView({
     embeddings: false,
     tts_audio: false,
   });
-  const [customModelId, setCustomModelId] = useState('');
-  const [customModelLabel, setCustomModelLabel] = useState('');
+  const [customModelId, setCustomModelId] = useState('gemini-3.5-flash-lite');
+  const [customModelLabel, setCustomModelLabel] = useState('Gemini 3.5 Flash Lite');
   const [customModelPool, setCustomModelPool] = useState<ModelPoolId>('vision_quiz');
-  const [apiServerUrlInput, setApiServerUrlInput] = useState(() => getActiveApiBaseUrl());
+  const activeCloudBackendUrl = getActiveApiBaseUrl() || DEFAULT_PRODUCTION_API_URL;
+  const [testingApiServer, setTestingApiServer] = useState(false);
+  const [apiServerConnected, setApiServerConnected] = useState<boolean | null>(null);
 
   const fetchAiRouterState = useCallback(async () => {
     setRouterLoading(true);
@@ -235,21 +257,24 @@ export function SettingsView({
     window.setTimeout(() => setStatusMessage(null), 3500);
   };
 
-  const handleSaveApiServerUrl = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = apiServerUrlInput.trim().replace(/\/+$/, '');
-    if (cleaned && !/^https?:\/\//i.test(cleaned)) {
-      setErrorMessage('Server URL must start with https:// or http://');
-      return;
+  const handleTestCloudBackend = async () => {
+    setErrorMessage(null);
+    setTestingApiServer(true);
+    try {
+      const check = await testApiServerConnection(getActiveApiBaseUrl());
+      if (check.ok) {
+        setApiServerConnected(true);
+        flashStatus(`StudyQuiz AI Cloud Backend is online (${check.latencyMs}ms).`);
+        void fetchAiRouterState();
+      } else {
+        setApiServerConnected(false);
+        setErrorMessage(
+          check.error || 'Cloud server is waking up — please tap Test Connection again in a few seconds.'
+        );
+      }
+    } finally {
+      setTestingApiServer(false);
     }
-    setCustomApiBaseUrl(cleaned);
-    setApiServerUrlInput(cleaned);
-    flashStatus(
-      cleaned
-        ? 'AI Server URL saved! Refreshing available AI models...'
-        : 'AI Server URL cleared (using default / offline-first mode).'
-    );
-    void fetchAiRouterState();
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -522,37 +547,36 @@ export function SettingsView({
               </p>
             </div>
 
-            {/* Optional AI Server URL (for installed Android APK) */}
-            <form
-              onSubmit={handleSaveApiServerUrl}
-              className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-purple-500/20 dark:bg-[#0d0a26]"
-            >
-              <label
-                htmlFor="ai-server-url-input"
-                className="block font-semibold text-slate-900 dark:text-white"
-              >
-                AI Server URL (Optional · For Android APK)
-              </label>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-indigo-200/75">
-                Saved quizzes, CBT exams, flashcards, and Weak Bank work 100% offline. For AI Chat / Camera Scan inside an installed APK, paste your publicly hosted backend URL here (leave blank on Web).
-              </p>
-              <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
-                <input
-                  id="ai-server-url-input"
-                  type="url"
-                  value={apiServerUrlInput}
-                  onChange={(e) => setApiServerUrlInput(e.target.value)}
-                  placeholder="https://your-studyquiz-server.onrender.com"
-                  className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white"
-                />
+            {/* Pre-Configured StudyQuiz AI Cloud Backend (Zero user setup needed) */}
+            <div className="rounded-2xl border border-cyan-500/30 bg-slate-50/70 p-3.5 dark:border-cyan-500/30 dark:bg-[#0d0a26]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      StudyQuiz AI Cloud Engine
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      <span>{apiServerConnected === false ? 'Waking Up' : 'Pre-Connected'}</span>
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate font-mono text-[10px] text-slate-500 dark:text-cyan-300/80">
+                    {activeCloudBackendUrl}
+                  </p>
+                </div>
                 <button
-                  type="submit"
-                  className="rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 whitespace-nowrap"
+                  type="button"
+                  disabled={testingApiServer}
+                  onClick={() => void handleTestCloudBackend()}
+                  className="rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-60 whitespace-nowrap"
                 >
-                  Save Server URL
+                  {testingApiServer ? 'Testing...' : 'Test Connection'}
                 </button>
               </div>
-            </form>
+              <p className="mt-2 text-[11px] text-slate-500 dark:text-indigo-200/75">
+                Pre-configured for Floating Ball 5s Dual-AI scanning (Pool A + Unlimited Live API) and StudyQuiz AI Chat. Saved quizzes, CBT exams, flashcards, and Weak Bank work 100% offline.
+              </p>
+            </div>
 
             {/* Pools Accordion */}
             <div className="space-y-2.5">
@@ -684,56 +708,73 @@ export function SettingsView({
               })}
             </div>
 
-            {/* Add Custom Free-Tier Model Form */}
-            <form
-              onSubmit={(e) => void handleAddCustomModel(e)}
-              className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 p-3.5 dark:border-purple-500/30 dark:bg-[#0d0a26]/80"
-            >
-              <p className="mb-2.5 text-xs font-semibold text-slate-800 dark:text-white">
-                Add Custom Free-Tier Model
-              </p>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                <input
-                  type="text"
-                  value={customModelId}
-                  onChange={(e) => setCustomModelId(e.target.value)}
-                  placeholder="API Model ID (e.g. gemini-3.5-flash)"
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-purple-500 focus:outline-none dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white sm:col-span-2"
-                />
-                <input
-                  type="text"
-                  value={customModelLabel}
-                  onChange={(e) => setCustomModelLabel(e.target.value)}
-                  placeholder="Label (optional)"
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-purple-500 focus:outline-none dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white"
-                />
-                <select
-                  value={customModelPool}
-                  onChange={(e) => setCustomModelPool(e.target.value as ModelPoolId)}
-                  aria-label="Target model pool"
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white"
-                >
-                  <option value="vision_quiz">Pool A: Vision &amp; Quiz</option>
-                  <option value="text_high_quota">Pool B: High-Quota Text</option>
-                  <option value="live_unlimited">Pool C: Live API</option>
-                  <option value="embeddings">Pool D: Embeddings</option>
-                  <option value="tts_audio">Pool E: Hindi Audio TTS</option>
-                </select>
-              </div>
-              <div className="mt-2.5 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-indigo-200/70">
-                  Zero-quota paid models are automatically rejected for safety.
+            {/* Collapsible Advanced: Add Custom Free-Tier Model (hidden by default so Settings has zero empty fields) */}
+            <div className="rounded-2xl border border-slate-200/80 bg-slate-50/60 dark:border-purple-500/25 dark:bg-[#0d0a26]/80">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedAddModel((prev) => !prev)}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 dark:text-indigo-100"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Plus className="h-3.5 w-3.5 text-purple-500" aria-hidden="true" />
+                  <span>Advanced: Add Custom Free-Tier Model</span>
                 </span>
-                <button
-                  type="submit"
-                  disabled={routerSaving || !customModelId.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-500 disabled:opacity-50"
+                {showAdvancedAddModel ? (
+                  <ChevronUp className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                )}
+              </button>
+
+              {showAdvancedAddModel && (
+                <form
+                  onSubmit={(e) => void handleAddCustomModel(e)}
+                  className="border-t border-slate-200/70 p-3.5 dark:border-purple-500/20"
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Add Model</span>
-                </button>
-              </div>
-            </form>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                    <input
+                      type="text"
+                      value={customModelId}
+                      onChange={(e) => setCustomModelId(e.target.value)}
+                      placeholder="gemini-3.5-flash-lite"
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-purple-500 focus:outline-none dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white sm:col-span-2"
+                    />
+                    <input
+                      type="text"
+                      value={customModelLabel}
+                      onChange={(e) => setCustomModelLabel(e.target.value)}
+                      placeholder="Gemini 3.5 Flash Lite"
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-purple-500 focus:outline-none dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white"
+                    />
+                    <select
+                      value={customModelPool}
+                      onChange={(e) => setCustomModelPool(e.target.value as ModelPoolId)}
+                      aria-label="Target model pool"
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 dark:border-purple-500/25 dark:bg-[#130f33] dark:text-white"
+                    >
+                      <option value="vision_quiz">Pool A: Vision &amp; Quiz</option>
+                      <option value="text_high_quota">Pool B: High-Quota Text</option>
+                      <option value="live_unlimited">Pool C: Live API</option>
+                      <option value="embeddings">Pool D: Embeddings</option>
+                      <option value="tts_audio">Pool E: Hindi Audio TTS</option>
+                    </select>
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 dark:text-indigo-200/70">
+                      Zero-quota paid models are automatically rejected for safety.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={routerSaving || !customModelId.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-500 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Add Model</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
 
             <div>
               <div className="mb-1.5 flex items-center justify-between">
@@ -783,8 +824,8 @@ export function SettingsView({
                   }
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 dark:border-purple-500/25 dark:bg-[#0d0a26] dark:text-white"
                 >
-                  <option value={5}>Every 5 seconds (Fastest)</option>
-                  <option value={6}>Every 6 seconds (Recommended)</option>
+                  <option value={5}>Every 5 seconds (Recommended · Dual AI)</option>
+                  <option value={6}>Every 6 seconds</option>
                   <option value={10}>Every 10 seconds</option>
                   <option value={15}>Every 15 seconds</option>
                   <option value={20}>Every 20 seconds</option>

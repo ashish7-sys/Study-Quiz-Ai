@@ -56,7 +56,7 @@ export function getDefaultSettings(): AppSettings {
     theme: 'dark',
     aiModel: 'auto-multi-model-router',
     questionsPerCapture: 4,
-    captureIntervalSec: 6,
+    captureIntervalSec: 5,
     cameraAutoScanIntervalSec: 8,
     autoDetectChangesOnly: true,
     orbIdleTimeoutSec: 5,
@@ -358,6 +358,7 @@ export function getQuizById(id: string): QuizFile | undefined {
 }
 
 export function createQuizFile(input: {
+  id?: string;
   title: string;
   subject: string;
   language?: string;
@@ -368,8 +369,12 @@ export function createQuizFile(input: {
 }): QuizFile {
   const db = loadDb();
   const now = new Date().toISOString();
+  const safeCustomId =
+    typeof input.id === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(input.id.trim())
+      ? input.id.trim()
+      : null;
   const quiz: QuizFile = {
-    id: `quiz-${crypto.randomBytes(6).toString('hex')}`,
+    id: safeCustomId ?? `quiz-${crypto.randomBytes(6).toString('hex')}`,
     title: input.title.trim() || 'Untitled Study Session',
     subject: input.subject.trim() || 'General',
     language: input.language?.trim() || 'auto',

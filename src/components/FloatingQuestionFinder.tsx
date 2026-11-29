@@ -21,6 +21,181 @@ import type { AppSettings } from '../types';
 import { isNativeCapacitorApp } from '../firebase';
 import { isNativeAndroidOverlayAvailable } from '../services/nativeFloatingOverlay';
 
+export interface FloatingScanStatusBarProps {
+  isCapturing: boolean;
+  isPaused: boolean;
+  isAnalyzing: boolean;
+  extractedCount: number;
+  capturedSlidesCount?: number;
+  skippedUnchangedCount: number;
+  pendingSlidesCount?: number;
+  activeQuizTitle: string | null;
+  captureIntervalSec: number;
+  onMinimizeToStudyApp?: () => Promise<void>;
+  onProcessPendingSlides?: () => Promise<void>;
+  onClearPendingSlides?: () => Promise<void>;
+  onToggleOrbActive: () => void;
+  onRemoveOrbAndStop: () => void;
+  onOpenActiveQuiz: () => void;
+  onOpenServerSettings?: () => void;
+}
+
+export function FloatingScanStatusBar({
+  isCapturing,
+  isPaused,
+  isAnalyzing,
+  extractedCount,
+  capturedSlidesCount = 0,
+  skippedUnchangedCount,
+  pendingSlidesCount = 0,
+  activeQuizTitle,
+  captureIntervalSec,
+  onMinimizeToStudyApp,
+  onProcessPendingSlides,
+  onClearPendingSlides,
+  onToggleOrbActive,
+  onRemoveOrbAndStop,
+  onOpenActiveQuiz,
+  onOpenServerSettings,
+}: FloatingScanStatusBarProps) {
+  if (!isCapturing && pendingSlidesCount <= 0) return null;
+
+  const nativeAndroidOverlay = isNativeAndroidOverlayAvailable();
+  const isActivelyAutoScanning = isCapturing && !isPaused;
+
+  return (
+    <div className="shrink-0 px-3 pt-2.5 sm:px-6">
+      <div
+        role="status"
+        aria-live="polite"
+        className="mx-auto flex max-w-4xl flex-col gap-2 rounded-2xl border border-cyan-400/45 bg-[#0d0a2a]/95 px-3.5 py-2.5 text-xs text-white shadow-[0_10px_28px_rgba(34,211,238,0.2)] backdrop-blur-xl"
+      >
+        {isCapturing && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="relative flex h-3 w-3 shrink-0">
+                {isActivelyAutoScanning && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75" />
+                )}
+                <span
+                  className={`relative inline-flex h-3 w-3 rounded-full ${
+                    isActivelyAutoScanning ? 'bg-cyan-400' : 'bg-amber-400'
+                  }`}
+                />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-white">
+                  {isActivelyAutoScanning
+                    ? nativeAndroidOverlay
+                      ? `Auto-Scanning Over Other Apps (every ${Math.max(5, captureIntervalSec)}s)`
+                      : `Auto-Scanning Screen (every ${Math.max(5, captureIntervalSec)}s)`
+                    : 'Auto-Scan Paused · Tap Orb to Resume'}
+                  {activeQuizTitle ? ` · ${activeQuizTitle}` : ''}
+                </p>
+                <p className="truncate text-[11px] text-indigo-200/80">
+                  {isAnalyzing
+                    ? 'Extracting new Hindi MCQs automatically...'
+                    : nativeAndroidOverlay
+                      ? `${extractedCount} Hindi Qs auto-saved · ${capturedSlidesCount} changed slides · ${skippedUnchangedCount} unchanged skipped`
+                      : `${extractedCount} Hindi Qs auto-saved · ${skippedUnchangedCount} unchanged frames skipped`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+              {nativeAndroidOverlay && onMinimizeToStudyApp && (
+                <button
+                  type="button"
+                  onClick={() => void onMinimizeToStudyApp()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 whitespace-nowrap"
+                >
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  <span>Go to YouTube</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onToggleOrbActive}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap ${
+                  isActivelyAutoScanning
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                }`}
+              >
+                {isActivelyAutoScanning ? (
+                  <>
+                    <Pause className="h-3 w-3" aria-hidden="true" />
+                    <span>Pause</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    <span>Resume</span>
+                  </>
+                )}
+              </button>
+              {extractedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenActiveQuiz}
+                  className="rounded-lg bg-purple-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-purple-500 whitespace-nowrap"
+                >
+                  Open Quiz
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onRemoveOrbAndStop}
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
+              >
+                <Square className="h-3 w-3 fill-white" aria-hidden="true" />
+                <span>Stop</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Queued Offline / Background Slides Ready for AI Extraction */}
+        {pendingSlidesCount > 0 && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 ${
+              isCapturing ? 'border-t border-cyan-400/25 pt-2' : ''
+            }`}
+          >
+            <p className="min-w-0 flex-1 text-[11px] leading-snug text-amber-200">
+              <span className="font-bold">
+                {pendingSlidesCount} auto-captured slide{pendingSlidesCount > 1 ? 's' : ''}
+              </span>{' '}
+              queued from background study — ready to extract Hindi MCQs &amp; auto-clear.
+            </p>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {onProcessPendingSlides && (
+                <button
+                  type="button"
+                  disabled={isAnalyzing}
+                  onClick={() => void onProcessPendingSlides()}
+                  className="rounded-lg bg-purple-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-purple-500 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {isAnalyzing ? 'Extracting...' : 'Extract Now'}
+                </button>
+              )}
+              {onClearPendingSlides && (
+                <button
+                  type="button"
+                  onClick={() => void onClearPendingSlides()}
+                  className="rounded-lg border border-slate-500/40 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface FloatingQuestionFinderProps {
   orbVisible: boolean;
   isCapturing: boolean;
@@ -227,132 +402,6 @@ export function FloatingQuestionFinder({
 
   return (
     <>
-      {/* PERSISTENT FOREGROUND AUTO-SCAN STATUS BAR */}
-      {(isCapturing || pendingSlidesCount > 0) && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed top-14 right-3 left-3 z-40 mx-auto flex max-w-2xl flex-col gap-2 rounded-2xl border border-cyan-400/50 bg-[#0d0a2a]/95 px-3.5 py-2.5 text-xs text-white shadow-[0_12px_32px_rgba(34,211,238,0.28)] backdrop-blur-xl lg:left-[292px]"
-        >
-          {isCapturing && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="relative flex h-3 w-3 shrink-0">
-                  {isActivelyAutoScanning && (
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75" />
-                  )}
-                  <span
-                    className={`relative inline-flex h-3 w-3 rounded-full ${
-                      isActivelyAutoScanning ? 'bg-cyan-400' : 'bg-amber-400'
-                    }`}
-                  />
-                </span>
-                <div className="min-w-0">
-                  <p className="truncate font-semibold text-white">
-                    {isActivelyAutoScanning
-                      ? nativeAndroidOverlay
-                        ? `Auto-Scanning Over Other Apps (every ${Math.max(5, settings.captureIntervalSec)}s)`
-                        : `Auto-Scanning Screen (every ${Math.max(5, settings.captureIntervalSec)}s)`
-                      : 'Auto-Scan Paused · Tap Orb to Resume'}
-                    {activeQuizTitle ? ` · ${activeQuizTitle}` : ''}
-                  </p>
-                  <p className="truncate text-[11px] text-indigo-200/80">
-                    {isAnalyzing
-                      ? 'Extracting new Hindi MCQs automatically...'
-                      : nativeAndroidOverlay
-                        ? `${extractedCount} Hindi Qs auto-saved · ${capturedSlidesCount} changed slides · ${skippedUnchangedCount} unchanged skipped`
-                        : `${extractedCount} Hindi Qs auto-saved · ${skippedUnchangedCount} unchanged frames skipped`}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap shrink-0 items-center gap-1.5">
-                {nativeAndroidOverlay && onMinimizeToStudyApp && (
-                  <button
-                    type="button"
-                    onClick={() => void onMinimizeToStudyApp()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 whitespace-nowrap"
-                  >
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    <span>Go to YouTube</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onToggleOrbActive}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap ${
-                    isActivelyAutoScanning
-                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                      : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                  }`}
-                >
-                  {isActivelyAutoScanning ? (
-                    <>
-                      <Pause className="h-3 w-3" aria-hidden="true" />
-                      <span>Pause</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="h-3 w-3" aria-hidden="true" />
-                      <span>Resume</span>
-                    </>
-                  )}
-                </button>
-                {extractedCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={onOpenActiveQuiz}
-                    className="rounded-lg bg-purple-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-purple-500 whitespace-nowrap"
-                  >
-                    Open Quiz
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onRemoveOrbAndStop}
-                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
-                >
-                  <Square className="h-3 w-3 fill-white" aria-hidden="true" />
-                  <span>Stop</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Queued Offline / Background Slides Ready for AI Extraction */}
-          {pendingSlidesCount > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-cyan-400/25 pt-2">
-              <p className="text-[11px] text-amber-200">
-                <span className="font-bold">
-                  {pendingSlidesCount} auto-captured slide{pendingSlidesCount > 1 ? 's' : ''}
-                </span>{' '}
-                queued from background study — ready to extract Hindi MCQs.
-              </p>
-              <div className="flex items-center gap-1.5">
-                {onProcessPendingSlides && (
-                  <button
-                    type="button"
-                    disabled={isAnalyzing}
-                    onClick={() => void onProcessPendingSlides()}
-                    className="rounded-lg bg-purple-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-purple-500 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {isAnalyzing ? 'Extracting...' : 'Extract Now'}
-                  </button>
-                )}
-                {onClearPendingSlides && (
-                  <button
-                    type="button"
-                    onClick={() => void onClearPendingSlides()}
-                    className="rounded-lg border border-slate-500/40 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* DRAG-TO-REMOVE DISMISSAL TARGET */}
       {orbVisible && isDragging && !(nativeAndroidOverlay && isCapturing) && (

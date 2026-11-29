@@ -26,7 +26,7 @@ export function getDefaultOfflineSettings(): AppSettings {
     theme: 'dark',
     aiModel: 'auto-multi-model-router',
     questionsPerCapture: 4,
-    captureIntervalSec: 6,
+    captureIntervalSec: 5,
     cameraAutoScanIntervalSec: 8,
     autoDetectChangesOnly: true,
     orbIdleTimeoutSec: 5,

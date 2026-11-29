@@ -4,11 +4,13 @@ workflows:
     max_build_duration: 45
     instance_type: mac_mini_m2
     environment:
+      android_signing:
+        - studyquiz
       node: 22
       java: 21
       vars:
         PACKAGE_NAME: "com.studyquiz.ai"
-        # Optional: to enable in-APK Gemini AI calls against a hosted server, add VITE_API_BASE_URL with a non-empty https:// URL here or in Codemagic Environment Variables.
+        VITE_API_BASE_URL: "https://studyquiz-ai-api.onrender.com"
     cache:
       cache_paths:
         - ~/.npm
@@ -94,7 +96,7 @@ workflows:
             KEY_PASS=""
 
             if [ -n "${CM_KEYSTORE_PATH:-}" ] && [ -f "${CM_KEYSTORE_PATH:-}" ]; then
-              echo "Using Codemagic uploaded keystore at CM_KEYSTORE_PATH."
+              echo "Using Codemagic permanent signing keystore (reference: studyquiz) at CM_KEYSTORE_PATH."
               KEYSTORE_FILE="$CM_KEYSTORE_PATH"
               KS_PASS="${CM_KEYSTORE_PASSWORD:?CM_KEYSTORE_PASSWORD is required when CM_KEYSTORE_PATH is set}"
               KEY_ALIAS="${CM_KEY_ALIAS:?CM_KEY_ALIAS is required when CM_KEYSTORE_PATH is set}"

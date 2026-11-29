@@ -8,6 +8,7 @@ export const GITHUB_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GIT
 export const REMOTE_VERSION_MANIFEST_URL = `https://raw.githubusercontent.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/main/public/version.json`;
 export const DEFAULT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest/download/StudyQuiz-AI-signed.apk`;
 export const DEFAULT_RELEASE_PAGE_URL = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest`;
+export const DEFAULT_PRODUCTION_API_URL = 'https://studyquiz-ai-api.onrender.com';
 
 /**
  * Normalizes version tags like "v1.2.3", "1.2", or "1.2.3-beta" into numeric tuples.

@@ -52,7 +52,7 @@ import type { ReviewRating, SourceType } from './src/types.ts';
 const PORT = Number(process.env.PORT || 3000);
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const ALLOWED_SOURCES = new Set<SourceType>(['screen', 'video', 'photo', 'camera', 'notes']);
-const AUTO_CAPTURE_COOLDOWN_MS = 5_000;
+const AUTO_CAPTURE_COOLDOWN_MS = 4_500;
 let lastAutoCaptureAtMs = 0;
 
 function formatApiError(err: unknown): { status: number; message: string } {
@@ -92,20 +92,21 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '16mb' }));
 
-  const ALLOWED_MOBILE_ORIGINS = new Set([
-    'https://localhost',
-    'http://localhost',
-    'capacitor://localhost',
-    'ionic://localhost',
-  ]);
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (origin === process.env.APP_URL) return true;
+    return /^(https?:\/\/localhost(:\d+)?|capacitor:\/\/localhost|ionic:\/\/localhost)$/i.test(
+      origin
+    );
+  };
 
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && (ALLOWED_MOBILE_ORIGINS.has(origin) || origin === process.env.APP_URL)) {
+    if (origin && isAllowedOrigin(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Max-Age', '86400');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -289,13 +290,26 @@ async function startServer() {
   // --- Background AI Extraction Route (Always generates Hindi Devanagari quiz content) ---
   app.post('/api/quizzes/:id/extract', async (req, res) => {
     try {
-      const quiz = getQuizById(req.params.id);
+      const body = req.body ?? {};
+      let quiz = getQuizById(req.params.id);
       if (!quiz) {
-        res.status(404).json({ error: 'Quiz file not found.' });
-        return;
+        // Auto-bootstrap quizzes created offline on installed Android APKs or after serverless cold restarts
+        const fallbackTitle =
+          typeof body.quizTitle === 'string' && body.quizTitle.trim()
+            ? body.quizTitle.trim().slice(0, 120)
+            : 'Live Study Session';
+        const fallbackSubject =
+          typeof body.quizSubject === 'string' && body.quizSubject.trim()
+            ? body.quizSubject.trim().slice(0, 60)
+            : 'General';
+        quiz = createQuizFile({
+          id: req.params.id,
+          title: fallbackTitle,
+          subject: fallbackSubject,
+          sourceSummary: 'Mobile Study Capture',
+        });
       }
 
-      const body = req.body ?? {};
       const sourceType: SourceType = ALLOWED_SOURCES.has(body.sourceType)
         ? body.sourceType
         : 'photo';
@@ -350,6 +364,15 @@ async function startServer() {
         return;
       }
 
+      const clientExistingQuestions = Array.isArray(body.existingQuestions)
+        ? body.existingQuestions
+            .filter((q: unknown): q is string => typeof q === 'string' && q.trim().length > 0)
+            .slice(0, 120)
+        : [];
+      const mergedExistingQuestions = Array.from(
+        new Set([...quiz.questions.map((q) => q.question), ...clientExistingQuestions])
+      );
+
       const profileStats = getStudyProfileStats();
       const extracted = await extractQuestionsWithGemini({
         subject: quiz.subject,
@@ -358,7 +381,7 @@ async function startServer() {
         sourceLabel,
         studyText,
         images: sanitizedImages,
-        existingQuestions: quiz.questions.map((q) => q.question),
+        existingQuestions: mergedExistingQuestions,
         questionCount,
         studentClass: profileStats.studentClass,
       });

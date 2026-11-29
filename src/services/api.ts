@@ -9,9 +9,11 @@ import type {
   StudyProfileStats,
 } from '../types';
 import { isNativeCapacitorApp } from '../firebase';
+import { DEFAULT_PRODUCTION_API_URL } from '../config/appVersion';
 import { localOfflineStore, syncServerSnapshotToLocal } from './localOfflineStore';
 
 const CUSTOM_API_URL_KEY = 'studyquiz_custom_api_url';
+const REMOTE_API_URL_KEY = 'studyquiz_remote_api_url';
 const ENV_API_BASE_URL =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
 
@@ -22,7 +24,16 @@ export function getActiveApiBaseUrl(): string {
     const custom = window.localStorage.getItem(CUSTOM_API_URL_KEY)?.trim().replace(/\/+$/, '');
     if (custom) return custom;
   }
-  return ENV_API_BASE_URL;
+  if (ENV_API_BASE_URL) return ENV_API_BASE_URL;
+  if (typeof window !== 'undefined') {
+    const discovered = window.localStorage.getItem(REMOTE_API_URL_KEY)?.trim().replace(/\/+$/, '');
+    if (discovered) return discovered;
+  }
+  // Pre-configured cloud backend for installed Android APKs so users never have to configure a URL
+  if (isNativeCapacitorApp()) {
+    return DEFAULT_PRODUCTION_API_URL;
+  }
+  return '';
 }
 
 export function setCustomApiBaseUrl(url: string): void {
@@ -34,6 +45,71 @@ export function setCustomApiBaseUrl(url: string): void {
     window.localStorage.removeItem(CUSTOM_API_URL_KEY);
   }
   backendOfflineUntilMs = 0;
+}
+
+export function setDiscoveredApiBaseUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  const cleaned = url.trim().replace(/\/+$/, '');
+  if (cleaned && /^https:\/\//i.test(cleaned)) {
+    window.localStorage.setItem(REMOTE_API_URL_KEY, cleaned);
+    backendOfflineUntilMs = 0;
+  }
+}
+
+export function isApkMissingAiServer(): boolean {
+  return isNativeCapacitorApp() && !getActiveApiBaseUrl();
+}
+
+export async function testApiServerConnection(
+  candidateUrl?: string
+): Promise<{ ok: boolean; url: string; latencyMs: number; error?: string }> {
+  const base = (candidateUrl ?? getActiveApiBaseUrl()).trim().replace(/\/+$/, '');
+  if (!base && isNativeCapacitorApp()) {
+    return { ok: false, url: '', latencyMs: 0, error: 'Please enter a valid https:// server URL first.' };
+  }
+  const target = base ? `${base}/api/health` : '/api/health';
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(target, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return {
+        ok: false,
+        url: base,
+        latencyMs: Date.now() - started,
+        error: `Server responded with HTTP ${res.status} instead of StudyQuiz AI JSON API.`,
+      };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+    if (data?.ok !== true) {
+      return {
+        ok: false,
+        url: base,
+        latencyMs: Date.now() - started,
+        error: 'Unexpected response from server health check.',
+      };
+    }
+    backendOfflineUntilMs = 0;
+    return { ok: true, url: base, latencyMs: Date.now() - started };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      url: base,
+      latencyMs: Date.now() - started,
+      error: msg.includes('AbortError')
+        ? 'Connection timed out (free servers can take ~20s to wake up — tap Test again).'
+        : 'Could not connect to that URL. Verify it starts with https:// and is publicly deployed.',
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function canReachExpressBackend(): boolean {
@@ -102,27 +178,43 @@ async function requestAiJson<T>(url: string, init?: RequestInit): Promise<T> {
       'You are offline. Turn on Mobile Data, Wi-Fi, or Bluetooth internet to use AI features — all saved quizzes, CBT exams, flashcards, and Weak Bank still work offline!'
     );
   }
-  if (isNativeCapacitorApp() && !getActiveApiBaseUrl()) {
-    throw new Error(
-      'AI server URL is not configured in this APK yet. Open Settings → AI Server URL to connect your backend, or use offline Quizzes, CBT Exams, Flashcards & Weak Bank anytime.'
-    );
-  }
-  try {
-    return await fetchJsonWithTimeout<T>(url, init, 45_000);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    if (
-      msg.includes('Failed to fetch') ||
-      msg.includes('NetworkError') ||
-      msg.includes('AbortError') ||
-      msg.includes('Non-JSON response')
-    ) {
-      throw new Error(
-        'Could not reach the AI server right now. Check your internet connection (Mobile Data / Wi-Fi) or server URL in Settings.'
-      );
+
+  const maxAttempts = 2;
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fetchJsonWithTimeout<T>(url, init, attempt === 1 ? 40_000 : 50_000);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      const isTransient =
+        msg.includes('Failed to fetch') ||
+        msg.includes('NetworkError') ||
+        msg.includes('AbortError') ||
+        msg.includes('Non-JSON response') ||
+        msg.includes('502') ||
+        msg.includes('503') ||
+        msg.includes('504');
+
+      // Retry once cleanly to handle Render free-tier cold start or brief mobile network handoff
+      if (isTransient && attempt < maxAttempts) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2500));
+        continue;
+      }
+
+      if (isTransient) {
+        throw new Error(
+          'StudyQuiz AI cloud server is waking up or temporarily unreachable. Please check your Mobile Data / Wi-Fi and try again in a few seconds.'
+        );
+      }
+      throw err;
     }
-    throw err;
   }
+
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error('Unable to reach StudyQuiz AI server right now. Please try again.');
 }
 
 async function withLocalFallback<T>(
@@ -337,7 +429,7 @@ export const api = {
     );
   },
 
-  extractQuestions(
+  async extractQuestions(
     quizId: string,
     payload: {
       sourceType: SourceType;
@@ -345,6 +437,9 @@ export const api = {
       studyText?: string;
       questionCount?: number;
       manual?: boolean;
+      quizTitle?: string;
+      quizSubject?: string;
+      existingQuestions?: string[];
       images?: Array<{
         mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
         data: string;
@@ -360,10 +455,22 @@ export const api = {
     poolUsed?: string;
     stats: StudyProfileStats;
   }> {
-    return requestAiJson(`/api/quizzes/${encodeURIComponent(quizId)}/extract`, {
+    const res = await requestAiJson<{
+      quiz: QuizFile;
+      addedQuestions: QuizQuestion[];
+      summary: string;
+      modelUsed?: string;
+      modelLabel?: string;
+      poolUsed?: string;
+      stats: StudyProfileStats;
+    }>(`/api/quizzes/${encodeURIComponent(quizId)}/extract`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    if (res?.quiz) {
+      syncServerSnapshotToLocal({ quizzes: [res.quiz], stats: res.stats });
+    }
+    return res;
   },
 
   recordAttempt(
@@ -472,7 +579,7 @@ export const api = {
     });
   },
 
-  sendAiChat(payload: {
+  async sendAiChat(payload: {
     messages: Array<{ role: 'user' | 'assistant'; text: string }>;
     images?: Array<{
       mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
@@ -490,10 +597,22 @@ export const api = {
     modelLabel: string;
     poolUsed: string;
   }> {
-    return requestAiJson('/api/chat', {
+    const res = await requestAiJson<{
+      mode: 'chat' | 'quiz';
+      reply: string;
+      createdQuiz: QuizFile | null;
+      stats?: StudyProfileStats;
+      modelUsed: string;
+      modelLabel: string;
+      poolUsed: string;
+    }>('/api/chat', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    if (res?.createdQuiz) {
+      syncServerSnapshotToLocal({ quizzes: [res.createdQuiz], stats: res.stats });
+    }
+    return res;
   },
 
   getAiModels(): Promise<{

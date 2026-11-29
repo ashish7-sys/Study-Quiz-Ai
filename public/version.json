@@ -3,6 +3,7 @@
   "versionCode": 2,
   "apkUrl": "https://github.com/ashish7-sys/Study-Quiz-Ai/releases/latest/download/StudyQuiz-AI-signed.apk",
   "releasePageUrl": "https://github.com/ashish7-sys/Study-Quiz-Ai/releases/latest",
+  "apiBaseUrl": "https://studyquiz-ai-api.onrender.com",
   "publishedAt": "2026-11-28",
   "forceUpdate": false,
   "releaseNotes": [

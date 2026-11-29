@@ -34,7 +34,7 @@ import java.util.List;
     }
 )
 public class FloatingOverlayPlugin extends Plugin {
-    private int pendingIntervalSec = 6;
+    private int pendingIntervalSec = 5;
     private int pendingIdleTimeoutSec = 5;
     private float pendingIdleOpacity = 0.10f;
     private boolean pendingAutoDetectChanges = true;

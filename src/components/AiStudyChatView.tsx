@@ -28,6 +28,7 @@ interface AiStudyChatViewProps {
   onQuizCreated: (quiz: QuizFile, stats?: StudyProfileStats) => void;
   onOpenQuiz: (quizId: string) => void;
   onBackHome: () => void;
+  onOpenServerSettings?: () => void;
 }
 
 const STARTER_PROMPTS = [
@@ -113,6 +114,7 @@ export function AiStudyChatView({
   onQuizCreated,
   onOpenQuiz,
   onBackHome,
+  onOpenServerSettings,
 }: AiStudyChatViewProps) {
   const [inputText, setInputText] = useState('');
   const [stagedImages, setStagedImages] = useState<CapturedImagePayload[]>([]);
@@ -677,10 +679,10 @@ export function AiStudyChatView({
               onChange={handleTextareaChange}
               placeholder={
                 quizMode
-                  ? 'Enter topic or details (Enter for new line · Tap Send)...'
-                  : 'Ask StudyQuiz AI anything (Enter for new line · Tap Send)...'
+                  ? 'Enter quiz topic or chapter...'
+                  : 'Ask StudyQuiz AI anything...'
               }
-              className="max-h-44 min-h-[36px] flex-1 resize-none bg-transparent py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-indigo-300/60"
+              className="max-h-44 min-h-[36px] flex-1 resize-none overflow-y-auto bg-transparent py-2 text-sm leading-5 text-slate-900 placeholder:truncate placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-indigo-300/60"
             />
 
             <button

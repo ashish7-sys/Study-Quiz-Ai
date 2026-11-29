@@ -46,7 +46,10 @@ import {
 import { Sidebar } from './components/Sidebar';
 import { HomeDashboard } from './components/HomeDashboard';
 import { BottomNav } from './components/BottomNav';
-import { FloatingQuestionFinder } from './components/FloatingQuestionFinder';
+import {
+  FloatingQuestionFinder,
+  FloatingScanStatusBar,
+} from './components/FloatingQuestionFinder';
 import { MyQuizzesView } from './components/MyQuizzesView';
 import { StudyCaptureWorkspace } from './components/StudyCaptureWorkspace';
 import { QuizRunner } from './components/QuizRunner';
@@ -61,6 +64,7 @@ import { AiStudyChatView } from './components/AiStudyChatView';
 import { QuizPerformanceModal } from './components/QuizPerformanceModal';
 import { AuthWelcomeScreen } from './components/AuthWelcomeScreen';
 import { AppUpdateModal } from './components/AppUpdateModal';
+import ProfileAvatar from './components/ProfileAvatar';
 import { APP_VERSION_NAME } from './config/appVersion';
 import {
   checkForAppUpdate,
@@ -78,7 +82,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   aiModel: 'gemini-3.5-flash-lite',
   questionsPerCapture: 4,
-  captureIntervalSec: 6,
+  captureIntervalSec: 5,
   cameraAutoScanIntervalSec: 8,
   autoDetectChangesOnly: true,
   orbIdleTimeoutSec: 5,
@@ -91,6 +95,8 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export default function App() {
   const [quizzes, setQuizzes] = useState<QuizFile[]>([]);
+  const quizzesRef = useRef<QuizFile[]>([]);
+  quizzesRef.current = quizzes;
   const [stats, setStats] = useState<StudyProfileStats | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -760,12 +766,16 @@ export default function App() {
       ]);
 
       try {
+        const targetQuizSnapshot = quizzes.find((q) => q.id === payload.quizId);
         const res = await api.extractQuestions(payload.quizId, {
           sourceType: payload.sourceType,
           sourceLabel: payload.sourceLabel,
           studyText: payload.studyText,
           questionCount: payload.questionCount ?? settings.questionsPerCapture,
           manual: payload.manual,
+          quizTitle: targetQuizSnapshot?.title,
+          quizSubject: targetQuizSnapshot?.subject,
+          existingQuestions: targetQuizSnapshot?.questions.map((q) => q.question),
           images: payload.images?.map((img) => ({
             mimeType: img.mimeType,
             data: img.data,
@@ -887,9 +897,9 @@ export default function App() {
       if (!force && isScreenScanPausedRef.current) return;
       if (isAutoExtractingRef.current) return;
 
-      // Minimum 5-second cooldown between automatic screen captures
+      // Minimum 5-second cadence (4.5s guard prevents skipping due to minor timer jitter)
       const nowMs = Date.now();
-      if (!force && nowMs - lastAutoScreenCaptureAtRef.current < 5000) {
+      if (!force && nowMs - lastAutoScreenCaptureAtRef.current < 4500) {
         return;
       }
 
@@ -905,7 +915,7 @@ export default function App() {
           lastScreenFingerprintRef.current,
           frame.fingerprint
         );
-        if (changeScore < 0.065) {
+        if (changeScore < 0.045) {
           setFinderSkippedUnchanged((c) => c + 1);
           return;
         }
@@ -935,6 +945,8 @@ export default function App() {
         });
       } finally {
         isAutoExtractingRef.current = false;
+        // Release processed slide image from memory immediately to keep app light
+        setLastCapturedPreview(null);
       }
     },
     [
@@ -988,22 +1000,30 @@ export default function App() {
         const label = `YouTube Auto-Scan (${timeStr})`;
         setLastCapturedPreview(`data:image/jpeg;base64,${frame.base64}`);
 
+        const targetQuizSnapshot = quizzesRef.current.find((q) => q.id === targetId);
         const res = await api.extractQuestions(targetId, {
           sourceType: 'screen',
           sourceLabel: label,
           questionCount: Math.min(4, settings.questionsPerCapture),
           manual: false,
+          quizTitle: targetQuizSnapshot?.title ?? 'Live Screen Study',
+          quizSubject: targetQuizSnapshot?.subject ?? 'General',
+          existingQuestions: targetQuizSnapshot?.questions.map((q) => q.question),
           images: [{ mimeType: 'image/jpeg', data: frame.base64, label }],
         });
 
         upsertQuizInState(res.quiz);
         setStats(res.stats);
+        setCaptureError(null);
         void pushQuizToCloud(res.quiz, true);
 
         const nextExtracted = finderExtractedCountRef.current + res.addedQuestions.length;
         finderExtractedCountRef.current = nextExtracted;
         setFinderExtractedCount(nextExtracted);
+
+        // Immediately delete the processed slide from disk & memory to keep device load low
         setPendingNativeFrames((prev) => prev.filter((f) => f.frameId !== frame.frameId));
+        setLastCapturedPreview(null);
 
         if (isNativeAndroidOverlayAvailable()) {
           await nativeFloatingOverlay.ackFrame(frame.frameId).catch(() => {});
@@ -1012,10 +1032,12 @@ export default function App() {
             .catch(() => {});
         }
       } catch (err) {
-        // Keep unextracted slide safely queued on disk + UI so zero YouTube slides are ever lost
-        setPendingNativeFrames((prev) =>
-          prev.some((f) => f.frameId === frame.frameId) ? prev : [...prev, frame]
-        );
+        // Keep unextracted slide queued (capped to latest 8 slides on disk so storage never bloats)
+        setPendingNativeFrames((prev) => {
+          if (prev.some((f) => f.frameId === frame.frameId)) return prev;
+          const next = [...prev, frame];
+          return next.slice(-8);
+        });
         const msg = err instanceof Error ? err.message : 'Could not extract slide yet.';
         setCaptureError(msg);
       } finally {
@@ -1901,11 +1923,10 @@ export default function App() {
   const activeJobsCount = queue.filter(
     (j) => j.status === 'queued' || j.status === 'analyzing'
   ).length;
-  const userInitial = (
-    effectiveStats?.userName?.trim()?.[0] ||
-    firebaseUser?.displayName?.trim()?.[0] ||
-    'A'
-  ).toUpperCase();
+  const profileDisplayName =
+    effectiveStats?.userName?.trim() ||
+    firebaseUser?.displayName?.trim() ||
+    'Student';
   const captureQuizTitle =
     mergedQuizzes.find((q) => q.id === captureTargetQuizId)?.title ?? activeQuiz?.title ?? null;
 
@@ -2030,13 +2051,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              aria-label={`Profile settings for ${effectiveStats?.userName || 'Student'}`}
+              aria-label={`Profile settings for ${profileDisplayName}`}
               title={
                 effectiveStats?.userName ? `${effectiveStats.userName} · Settings` : 'Profile & Settings'
               }
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-purple-400/50 bg-gradient-to-br from-purple-600 to-indigo-600 font-display text-sm font-bold text-white shadow-[0_0_16px_rgba(139,92,246,0.5)] transition-transform hover:scale-105"
+              className="flex h-11 w-11 items-center justify-center rounded-xl transition-transform hover:scale-105 focus:outline-none"
             >
-              {userInitial}
+              <ProfileAvatar name={profileDisplayName} size={44} />
             </button>
 
             {/* Real Interactive Notifications Popover */}
@@ -2094,6 +2115,32 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {/* In-flow Foreground Auto-Scan & Queued Slides Bar (zero overlap over page content) */}
+        <FloatingScanStatusBar
+          isCapturing={isCapturingScreen}
+          isPaused={isScreenScanPaused}
+          isAnalyzing={activeJobsCount > 0}
+          extractedCount={finderExtractedCount}
+          capturedSlidesCount={nativeCapturedSlidesCount}
+          skippedUnchangedCount={finderSkippedUnchanged}
+          pendingSlidesCount={pendingNativeFrames.length}
+          activeQuizTitle={captureQuizTitle}
+          captureIntervalSec={settings.captureIntervalSec}
+          onMinimizeToStudyApp={handleMinimizeToStudyApp}
+          onProcessPendingSlides={drainNativePendingFrames}
+          onClearPendingSlides={handleClearPendingSlides}
+          onToggleOrbActive={handleToggleOrbActive}
+          onRemoveOrbAndStop={() => stopScreenCapture(false)}
+          onOpenActiveQuiz={() => {
+            if (captureTargetQuizId) {
+              handleSelectQuiz(captureTargetQuizId);
+            } else if (activeQuizId) {
+              handleSelectQuiz(activeQuizId);
+            }
+          }}
+          onOpenServerSettings={() => setActiveTab('settings')}
+        />
 
         {/* Scrollable Workspace Viewport */}
         <main
@@ -2169,6 +2216,7 @@ export default function App() {
               }}
               onOpenQuiz={handleSelectQuiz}
               onBackHome={() => setActiveTab('home')}
+              onOpenServerSettings={() => setActiveTab('settings')}
             />
           ) : activeTab === 'quizzes' ? (
             <MyQuizzesView
@@ -2268,6 +2316,7 @@ export default function App() {
               onEnqueueExtraction={handleEnqueueExtraction}
               onGoToQuiz={() => setActiveTab('quiz')}
               onDeleteQuestion={handleDeleteQuestion}
+              onOpenServerSettings={() => setActiveTab('settings')}
             />
           )}
         </main>
